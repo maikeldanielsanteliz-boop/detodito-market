@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, jsonify, send_file, session, g
+from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, session, g
 from database import init_db, get_db
 from datetime import datetime, date, timedelta
 import json
@@ -8,7 +8,7 @@ from werkzeug.exceptions import HTTPException
 import unicodedata
 from decimal import Decimal, ROUND_HALF_UP
 import pymysql
-import os, requests, base64, io, re, socket, logging, math, secrets, time
+import os, requests, base64, io, re, socket, logging, math, secrets, time, calendar
 import openpyxl
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -20,10 +20,17 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-INSTANCE_DIR = os.path.join(BASE_DIR, 'instance')   # base de datos y clave de sesión
-UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')   # fotos de productos
+INSTANCE_DIR = os.path.join(BASE_DIR, 'instance')   # clave de sesión
+# En la nube (Railway) HTTPS lo pone la plataforma y los archivos del disco no son permanentes
+EN_NUBE = bool(os.environ.get('RAILWAY_ENVIRONMENT') or os.environ.get('RAILWAY_PROJECT_ID') or os.environ.get('DETODITO_NUBE'))
+# Fotos de productos: por defecto static/uploads; en Railway conviene un volumen (variable DETODITO_UPLOADS, por ejemplo /data/uploads)
+UPLOAD_FOLDER = os.environ.get('DETODITO_UPLOADS') or os.path.join(BASE_DIR, 'static', 'uploads')
 os.makedirs(INSTANCE_DIR, exist_ok=True)
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+try:
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+except OSError:   # la carpeta indicada no se puede usar: se usa la carpeta por defecto
+    UPLOAD_FOLDER = os.path.join(BASE_DIR, 'static', 'uploads')
+    os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
 def _cargar_secret_key():
@@ -46,8 +53,14 @@ def _cargar_secret_key():
 
 
 app = Flask(__name__)
-# Firma de las sesiones (clave aleatoria guardada en instance/)
-app.config['SECRET_KEY'] = _cargar_secret_key()
+# Firma de las sesiones: variable SECRET_KEY (recomendado en la nube) o clave aleatoria guardada en instance/
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or _cargar_secret_key()
+if EN_NUBE:
+    # Detrás del proxy de Railway: toma la IP, el protocolo y el dominio reales del visitante
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+    app.config['SESSION_COOKIE_SECURE'] = True
+    app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 app.config['MAX_CONTENT_LENGTH'] = 12 * 1024 * 1024   # límite de la petición (una foto de 5 MB en base64 ocupa ~7 MB)
 # La sesión de administrador dura 12 horas
 app.permanent_session_lifetime = timedelta(hours=12)
@@ -56,6 +69,14 @@ app.permanent_session_lifetime = timedelta(hours=12)
 NOMBRE_TIENDA = "DE TODITO MARKET MyF, C.A"
 # Registro de eventos en la consola
 logging.basicConfig(level=logging.INFO)
+
+# En la nube el servidor (gunicorn) importa este archivo: la base de datos se prepara al iniciar
+if EN_NUBE and __name__ != '__main__':
+    try:
+        init_db()
+    except Exception as e:
+        logging.getLogger('detodito').error(f'No se pudo preparar la base de datos: {e}')
+        raise
 
 # Caché de la tasa del dólar (se consulta una vez al día)
 _tasa_cache = {'valor': None, 'fecha': None, 'ultimo_intento': 0}
@@ -75,8 +96,8 @@ def _cargar_tasa_guardada():
         app.logger.warning(f'No se pudo leer la tasa guardada: {e}')
 
 
-def _guardar_tasa(valor, fecha):
-    """Guarda la tasa en memoria y en la base de datos."""
+def _guardar_tasa(valor, fecha, fuente='internet'):
+    """Guarda la tasa en memoria, en la base de datos y en la tasa del día."""
     _tasa_cache['valor'] = float(valor)
     _tasa_cache['fecha'] = fecha
     try:
@@ -86,6 +107,7 @@ def _guardar_tasa(valor, fecha):
                 db.execute("UPDATE configuracion SET valor=? WHERE clave=?", (val, clave))
             else:
                 db.execute("INSERT INTO configuracion (clave, valor) VALUES (?, ?)", (clave, val))
+        _upsert_tasa_dia(db, fecha, float(valor), fuente)
         db.commit()
     except Exception as e:
         app.logger.warning(f'No se pudo guardar la tasa: {e}')
@@ -114,7 +136,7 @@ def obtener_tasa_dolar():
             if r.status_code == 200:
                 tasa = r.json().get('rates', {}).get('VES')
                 if tasa:
-                    _guardar_tasa(float(tasa), hoy)
+                    _guardar_tasa(float(tasa), hoy, 'internet')
                     return float(tasa)
         except Exception:
             pass
@@ -163,7 +185,7 @@ def manejar_error_global(e):
     # MySQL apagado o con datos de acceso incorrectos
     if isinstance(e, pymysql.err.OperationalError):
         app.logger.error(f'MySQL: {e}')
-        return jsonify({'error': 'No hay conexión con la base de datos MySQL. Revisa que esté encendida.'}), 503
+        return jsonify({'error': 'No hay conexión con la base de datos MySQL. Revise que esté encendida.'}), 503
     # Errores HTTP normales (404, 405, 413...) se devuelven con su código real
     if isinstance(e, HTTPException):
         if request.path.startswith('/api/'):
@@ -176,7 +198,7 @@ def manejar_error_global(e):
     except Exception:
         pass
     app.logger.error(f"Error no manejado en {request.path}: {e}")
-    return jsonify({'error': 'Ocurrió un error interno. La operación no se guardó. Intenta de nuevo.'}), 500
+    return jsonify({'error': 'Ocurrió un error interno. La operación no se guardó. Intente de nuevo.'}), 500
 
 
 
@@ -202,6 +224,55 @@ def _like(texto):
     """Texto para LIKE ... ESCAPE '!': los símbolos % y _ escritos por el usuario se toman literales."""
     t = str(texto).replace('!', '!!').replace('%', '!%').replace('_', '!_')
     return f"%{t}%"
+
+
+def _texto(valor, maximo):
+    """Texto limpio (sin espacios repetidos) y recortado al máximo permitido."""
+    return re.sub(r'\s+', ' ', str(valor or '')).strip()[:maximo]
+
+
+def _responsable(data, obligatoria=False):
+    """Lee quién hace un cambio ('modificado_por') y por qué ('observacion'). Devuelve (usuario, observacion, error)."""
+    usuario = _texto(data.get('modificado_por'), 80)
+    obs = _texto(data.get('observacion'), 500)
+    if len(usuario) < 2 or not re.search(r'[^\W\d_]', usuario):
+        return None, None, 'Indique quién hace el cambio (escriba su nombre)'
+    if obligatoria and len(obs) < 5:
+        return None, None, 'Escriba la observación: explique por qué se hace el cambio (mínimo 5 letras)'
+    return usuario, obs, None
+
+
+def _auditar(db, entidad, entidad_id, accion, usuario, observacion, detalle=None):
+    """Guarda en el registro de cambios quién hizo qué, cuándo y por qué."""
+    db.execute("INSERT INTO auditoria (fecha, entidad, entidad_id, accion, usuario, observacion, detalle) VALUES (?,?,?,?,?,?,?)",
+               (datetime.now().isoformat(timespec='seconds'), entidad, entidad_id, accion, usuario, observacion,
+                json.dumps(detalle, ensure_ascii=False) if detalle is not None else None))
+
+
+def _cambios_de(db, entidad, entidad_id):
+    """Historial de cambios de una factura o producto (el más reciente primero)."""
+    out = []
+    for f in db.execute("SELECT fecha, accion, usuario, observacion, detalle FROM auditoria WHERE entidad=? AND entidad_id=? ORDER BY id DESC",
+                        (entidad, entidad_id)).fetchall():
+        try:
+            det = json.loads(f['detalle']) if f['detalle'] else None
+        except (ValueError, TypeError):
+            det = None
+        out.append({'fecha': f['fecha'], 'accion': f['accion'], 'usuario': f['usuario'], 'observacion': f['observacion'] or '', 'detalle': det})
+    return out
+
+
+def _mapa_tasas(db):
+    """{'AAAA-MM-DD': tasa} de todos los días registrados."""
+    return {str(f['fecha']): f['tasa'] for f in db.execute("SELECT fecha, tasa FROM tasas_dia").fetchall()}
+
+
+def _upsert_tasa_dia(db, fecha, tasa, fuente):
+    """Crea o actualiza la tasa de un día."""
+    if db.execute("SELECT 1 FROM tasas_dia WHERE fecha=?", (fecha,)).fetchone():
+        db.execute("UPDATE tasas_dia SET tasa=?, fuente=? WHERE fecha=?", (tasa, fuente, fecha))
+    else:
+        db.execute("INSERT INTO tasas_dia (fecha, tasa, fuente) VALUES (?,?,?)", (fecha, tasa, fuente))
 
 
 def _body():
@@ -259,7 +330,7 @@ def admin_required(f):
     @wraps(f)
     def wrapper(*args, **kwargs):
         if not session.get('is_admin'):
-            return jsonify({'error': 'No autorizado. Inicia sesión como administrador.'}), 401
+            return jsonify({'error': 'No autorizado. Inicie sesión como administrador.'}), 401
         return f(*args, **kwargs)
     return wrapper
 
@@ -277,7 +348,7 @@ def configurar_password_inicial():
     try:
         row = db.execute("SELECT valor FROM configuracion WHERE clave='admin_password_hash'").fetchone()
         if row:
-            return jsonify({'error': 'La contraseña ya fue configurada. Usa "Cambiar contraseña".'}), 400
+            return jsonify({'error': 'La contraseña ya fue configurada. Use "Cambiar contraseña".'}), 400
         nueva = str(_body().get('password') or '')
         error = validar_fortaleza_password(nueva)
         if error:
@@ -305,7 +376,7 @@ def login():
     ip = request.remote_addr or 'local'
     fallos, hasta = _intentos_login.get(ip, [0, 0])
     if hasta > time.time():
-        return jsonify({'error': f'Demasiados intentos. Espera {int(hasta - time.time()) + 1} s.'}), 429
+        return jsonify({'error': f'Demasiados intentos. Espere {int(hasta - time.time()) + 1} s.'}), 429
     password = str(_body().get('password') or '')
     db = get_db()
     row = db.execute("SELECT valor FROM configuracion WHERE clave='admin_password_hash'").fetchone()
@@ -379,17 +450,17 @@ def subir_imagen():
     data = _body()
     imagen_b64 = data.get('imagen_b64') or ''
     if not isinstance(imagen_b64, str) or not imagen_b64:
-        return jsonify({'error': 'Sin imagen'}), 400
+        return jsonify({'error': 'No se recibió ninguna imagen'}), 400
     try:
         b64data = imagen_b64.split(',', 1)[1] if ',' in imagen_b64 else imagen_b64
         contenido = base64.b64decode(b64data)
     except Exception:
-        return jsonify({'error': 'Imagen inválida'}), 400
+        return jsonify({'error': 'La imagen no es válida'}), 400
     if len(contenido) > 5 * 1024 * 1024:
         return jsonify({'error': 'La foto pesa más de 5 MB'}), 400
     ext = _extension_imagen(contenido)
     if not ext:
-        return jsonify({'error': 'Formato no soportado. Usa JPG, PNG, GIF o WEBP'}), 400
+        return jsonify({'error': 'Formato no soportado. Use JPG, PNG, GIF o WEBP'}), 400
     try:
         safe = re.sub(r'[^a-zA-Z0-9_-]', '_', str(data.get('nombre') or 'img'))[:30]
         filename = f"{safe}_{datetime.now().strftime('%Y%m%d%H%M%S%f')}.{ext}"
@@ -414,9 +485,48 @@ def tasa_dolar():
 def guardar_tasa_manual():
     tasa = _to_float(_body().get('tasa'))
     if tasa <= 0 or tasa > 1_000_000:
-        return jsonify({'error': 'Tasa inválida'}), 400
-    _guardar_tasa(tasa, date.today().isoformat())
+        return jsonify({'error': 'La tasa ingresada no es válida'}), 400
+    _guardar_tasa(tasa, date.today().isoformat(), 'manual')
     return jsonify({'ok': True, 'tasa': tasa})
+
+
+# Entrega las fotos de productos desde la carpeta de fotos (puede estar en un volumen de Railway)
+@app.route('/static/uploads/<path:nombre>')
+def foto_producto(nombre):
+    return send_from_directory(UPLOAD_FOLDER, nombre)
+
+
+# Lista las tasas guardadas por día (solo administrador)
+@app.route('/api/tasas-dia', methods=['GET'])
+@admin_required
+def listar_tasas_dia():
+    """Últimas 90 tasas registradas, una por fecha."""
+    filas = get_db().execute("SELECT fecha, tasa, fuente FROM tasas_dia ORDER BY fecha DESC LIMIT 90").fetchall()
+    return jsonify([{'fecha': str(f['fecha']), 'tasa': f['tasa'], 'fuente': f['fuente']} for f in filas])
+
+
+# Guarda la tasa de una fecha (sirve para días pasados que no quedaron registrados)
+@app.route('/api/tasas-dia', methods=['POST'])
+@admin_required
+def guardar_tasa_dia():
+    """Fija la tasa de un día: los reportes de esa fecha usarán esta tasa."""
+    data = _body()
+    try:
+        fecha = datetime.strptime(str(data.get('fecha') or ''), '%Y-%m-%d').date()
+    except ValueError:
+        return jsonify({'error': 'La fecha no es válida'}), 400
+    if fecha > date.today():
+        return jsonify({'error': 'No se puede guardar la tasa de una fecha futura'}), 400
+    tasa = _to_float(data.get('tasa'))
+    if tasa <= 0 or tasa > 1_000_000:
+        return jsonify({'error': 'La tasa debe ser un número mayor que 0'}), 400
+    if fecha == date.today():
+        _guardar_tasa(tasa, fecha.isoformat(), 'manual')
+    else:
+        db = get_db()
+        _upsert_tasa_dia(db, fecha.isoformat(), tasa, 'manual')
+        db.commit()
+    return jsonify({'ok': True})
 
 
 # ── MÉTODOS DE PAGO ─────────────────────────────────────────────
@@ -443,7 +553,7 @@ def crear_metodo_pago():
         dj = _body()
         nombre = str(dj.get('nombre') or '').strip()
         if not nombre:
-            return jsonify({'error': 'Nombre requerido'}), 400
+            return jsonify({'error': 'Ingrese el nombre'}), 400
         dup = db.execute("SELECT id FROM metodos_pago WHERE nombre=?", (nombre,)).fetchone()
         if dup:
             return jsonify({'error': 'Ya existe un método de pago con ese nombre'}), 400
@@ -473,7 +583,7 @@ def actualizar_metodo_pago(mid):
         if 'nombre' in d:
             nombre = str(d['nombre'] or '').strip()
             if not nombre:
-                return jsonify({'error': 'Nombre requerido'}), 400
+                return jsonify({'error': 'Ingrese el nombre'}), 400
             dup = db.execute("SELECT id FROM metodos_pago WHERE nombre=? AND id!=?", (nombre, mid)).fetchone()
             if dup:
                 return jsonify({'error': 'Ya existe un método de pago con ese nombre'}), 400
@@ -537,7 +647,7 @@ def crear_proveedor():
         d = _body()
         nombre = (d.get('nombre') or '').strip()
         if not nombre:
-            return jsonify({'error': 'Nombre del proveedor requerido'}), 400
+            return jsonify({'error': 'Ingrese el nombre del proveedor'}), 400
         cur = db.execute(
             """INSERT INTO proveedores (nombre, telefono, rif_cedula, direccion, notas, activo)
                VALUES (?,?,?,?,?,1)""",
@@ -564,7 +674,7 @@ def actualizar_proveedor(pid):
             return jsonify({'error': 'Proveedor no encontrado'}), 404
         nombre = (d.get('nombre') or '').strip()
         if not nombre:
-            return jsonify({'error': 'Nombre requerido'}), 400
+            return jsonify({'error': 'Ingrese el nombre'}), 400
         db.execute(
             """UPDATE proveedores SET nombre=?, telefono=?, rif_cedula=?, direccion=?, notas=?,
                activo=? WHERE id=?""",
@@ -608,7 +718,7 @@ def buscar_info_por_codigo(codigo):
     """Busca nombre del producto por código de barras en bases públicas."""
     codigo = (codigo or '').strip()
     if not codigo:
-        return jsonify({'encontrado': False, 'error': 'Código vacío'})
+        return jsonify({'encontrado': False, 'error': 'Ingrese el código'})
 
     headers = {
         'User-Agent': 'DeToditoMarket/1.0 (inventario; contacto@local)',
@@ -777,17 +887,17 @@ def _campos_producto(d):
         elif precio_venta == 0:
             errores.append('el precio de venta debe ser mayor que $0')
         elif precio_venta > PRECIO_MAXIMO:
-            errores.append(f'el precio de venta (${precio_venta:,.2f}) es demasiado alto; revisa si escribiste un dígito de más')
+            errores.append(f'el precio de venta (${precio_venta:,.2f}) es demasiado alto; revise si escribió un dígito de más')
     if precio_compra is not None:
         if precio_compra < 0:
             errores.append('el precio de compra no puede ser negativo')
         elif precio_compra > PRECIO_MAXIMO:
-            errores.append(f'el precio de compra (${precio_compra:,.2f}) es demasiado alto; revisa si escribiste un dígito de más')
+            errores.append(f'el precio de compra (${precio_compra:,.2f}) es demasiado alto; revise si escribió un dígito de más')
     if stock is not None:
         if stock < 0:
             errores.append('el stock no puede ser negativo')
         elif stock > STOCK_MAXIMO_VALOR:
-            errores.append('el stock es demasiado grande; revisa el número')
+            errores.append('el stock es demasiado grande; revise el número')
         elif tipo_med == 'unidad' and abs(stock - round(stock)) > 1e-9:
             errores.append('este producto se mide por unidad: el stock debe ser un número entero (sin decimales)')
     for etiqueta, v in (('el stock mínimo', smin), ('el stock máximo', smax)):
@@ -866,16 +976,43 @@ def crear_producto():
         return jsonify({'error': 'No se pudo guardar el producto'}), 500
 
 
+# Campos de un producto que quedan registrados cuando cambian (los sensibles exigen observación)
+_CAMPOS_AUDITADOS = ['nombre', 'categoria', 'precio_compra', 'precio_venta', 'stock', 'stock_minimo', 'stock_maximo',
+                     'unidad', 'tipo_medida', 'codigo_barras', 'proveedor_id', 'descripcion']
+_CAMPOS_SENSIBLES = {'precio_compra', 'precio_venta', 'stock'}
+_CAMPOS_NUMERICOS = {'precio_compra', 'precio_venta', 'stock', 'stock_minimo', 'stock_maximo'}
+
+
+def _diferencias_producto(actual, nuevo):
+    """Lista de cambios {campo, antes, despues} entre el producto guardado y el que se quiere guardar."""
+    difs = []
+    for k in _CAMPOS_AUDITADOS:
+        a, b = actual[k], nuevo[k]
+        if k in _CAMPOS_NUMERICOS:
+            igual = abs(_to_float(a) - _to_float(b)) < 1e-9
+        elif k == 'proveedor_id':
+            igual = (_to_int(a) or None) == (_to_int(b) or None)
+        elif k in ('nombre', 'categoria'):
+            igual = _limpiar_nombre(a) == _limpiar_nombre(b)
+        else:
+            igual = str(a or '').strip() == str(b or '').strip()
+        if not igual:
+            difs.append({'campo': k, 'antes': a, 'despues': b})
+    return difs
+
+
 # Actualiza un producto existente (mismas validaciones que al crearlo)
 @app.route('/api/productos/<int:pid>', methods=['PUT'])
 @admin_required
 def actualizar_producto(pid):
+    """Si cambia algo se exige quién lo cambia; si cambia stock o precios, también la observación (por qué)."""
     db = get_db()
     try:
-        actual = db.execute("SELECT id, nombre FROM productos WHERE id=?", (pid,)).fetchone()
+        actual = db.execute("SELECT * FROM productos WHERE id=?", (pid,)).fetchone()
         if not actual:
             return jsonify({'error': 'Producto no encontrado'}), 404
-        c, errores, avisos = _campos_producto(_body())
+        data = _body()
+        c, errores, avisos = _campos_producto(data)
         if errores:
             return _error_producto(errores)
         # Solo se revisa el duplicado si cambió el nombre (así se pueden seguir editando productos antiguos repetidos)
@@ -887,6 +1024,13 @@ def actualizar_producto(pid):
             dup = db.execute("SELECT id, nombre FROM productos WHERE codigo_barras=? AND id!=?", (c['codigo_barras'], pid)).fetchone()
             if dup:
                 return jsonify({'error': f'Código de barras repetido: ya lo tiene "{dup["nombre"]}"', 'duplicado': True}), 409
+        difs = _diferencias_producto(actual, c)
+        usuario = obs = None
+        if difs:
+            sensible = any(d['campo'] in _CAMPOS_SENSIBLES for d in difs)
+            usuario, obs, error = _responsable(data, obligatoria=sensible)
+            if error:
+                return jsonify({'error': error, 'requiere_observacion': True}), 400
         db.execute(
             """UPDATE productos SET
                nombre=?, categoria=?, precio_compra=?, precio_venta=?,
@@ -894,12 +1038,21 @@ def actualizar_producto(pid):
                imagen_url=?, descripcion=?, codigo_barras=?,
                proveedor_id=?, tipo_medida=?
                WHERE id=?""", [c[k] for k in _ORDEN_PRODUCTO] + [pid])
+        if difs:
+            _auditar(db, 'producto', pid, 'editar', usuario, obs, {'nombre': c['nombre'], 'cambios': difs})
         db.commit()
-        return jsonify({'ok': True, 'advertencias': avisos})
+        return jsonify({'ok': True, 'advertencias': avisos, 'registrado': bool(difs)})
     except Exception as e:
         db.rollback()
         app.logger.error(f'Error actualizar producto: {e}')
         return jsonify({'error': 'No se pudo actualizar el producto'}), 500
+
+
+# Historial de cambios de un producto (quién, cuándo y por qué)
+@app.route('/api/productos/<int:pid>/historial', methods=['GET'])
+@admin_required
+def historial_producto(pid):
+    return jsonify(_cambios_de(get_db(), 'producto', pid))
 
 
 # Revisa todo el inventario y lista los productos con datos mal elaborados
@@ -1005,7 +1158,8 @@ def get_categorias():
 @admin_required
 def get_ventas():
     db = get_db()
-    fi = request.args.get('fecha_inicio', '')
+    # Sin fecha de inicio se muestra el mes en curso: el historial se reinicia cada mes (los meses anteriores están en el registro mensual)
+    fi = request.args.get('fecha_inicio', '') or date.today().replace(day=1).isoformat()
     ff = request.args.get('fecha_fin', '')
     filtro, params = '', []
     if fi: filtro += " AND DATE(fecha)>=?"; params.append(fi)
@@ -1021,13 +1175,17 @@ def get_ventas():
             WHERE pv.venta_grupo_id IN (SELECT DISTINCT venta_grupo_id FROM ventas WHERE 1=1{filtro})
             ORDER BY pv.venta_grupo_id, pv.id""", params).fetchall()
 
+    mapa_tasas = _mapa_tasas(db)   # si la venta no guardó su tasa, se use la tasa registrada ese día
+    pendientes = {f['venta_grupo_id'] for f in db.execute("SELECT venta_grupo_id FROM solicitudes_modificacion WHERE estado='pendiente'").fetchall()}
     grupos = {}
     for r in rows:
         gid = r['venta_grupo_id']
         if gid not in grupos:
             grupos[gid] = {'venta_grupo_id': gid, 'fecha': r['fecha'], 'notas': r['notas'],
                            'metodo_pago_id': r['metodo_pago_id'], 'metodo_pago_nombre': 'Sin especificar',
-                           'pago_referencia': r['pago_referencia'], 'tasa_bs': r['tasa_bs'],
+                           'pago_referencia': r['pago_referencia'],
+                           'tasa_bs': r['tasa_bs'] or mapa_tasas.get(str(r['fecha'])[:10]),
+                           'solicitud_pendiente': gid in pendientes,
                            'pagos': [], 'items': [], 'total': 0, 'ganancia': 0}
         grupos[gid]['items'].append({
             'id': r['id'], 'producto_id': r['producto_id'], 'producto_nombre': r['producto_nombre'],
@@ -1076,7 +1234,7 @@ def _normalizar_pagos(db, data):
     if not pagos_in:
         metodo_pago_id = data.get('metodo_pago_id')
         if not metodo_pago_id:
-            return None, 'Selecciona un método de pago'
+            return None, 'Seleccione un método de pago'
         pagos_in = [{
             'metodo_pago_id': metodo_pago_id,
             'pago_referencia': str(data.get('pago_referencia') or '').strip(),
@@ -1105,14 +1263,14 @@ def _normalizar_pagos(db, data):
         if monto < 0 or ingresado < 0:
             return None, 'Monto de pago inválido: no puede ser negativo'
         if monto > 10_000_000 or ingresado > 1_000_000_000:
-            return None, 'Monto de pago demasiado grande: revisa el número'
+            return None, 'Monto de pago demasiado grande: revise el número'
         if metodo['requiere_datos_moviles'] or 'móvil' in nom or 'movil' in nom:
             if not ref:
                 return None, f'Para {metodo["nombre"]} falta la referencia del cliente'
             # Un pago móvil tiene una referencia única: si ya se usó, es un error o un intento de cobrar dos veces
             previo = db.execute("SELECT venta_grupo_id FROM pagos_venta WHERE metodo_pago_id=? AND referencia=? LIMIT 1", (mid, ref)).fetchone()
             if previo:
-                return None, f'La referencia {ref} de {metodo["nombre"]} ya fue registrada en la factura #{previo["venta_grupo_id"]}. Verifica el número.'
+                return None, f'La referencia {ref} de {metodo["nombre"]} ya fue registrada en la factura #{previo["venta_grupo_id"]}. Verifique el número.'
         elif 'efectivo' in nom:
             if moneda not in ('USD', 'BS'):
                 return None, 'En Efectivo indica Dólares (USD) o Bolívares (Bs)'
@@ -1143,7 +1301,7 @@ def registrar_venta():
         items = data.get('items')
         notas = str(data.get('notas') or '')[:500]
         if not isinstance(items, list) or not items:
-            return jsonify({'error': 'Sin productos'}), 400
+            return jsonify({'error': 'La venta no tiene productos'}), 400
 
         # Valida cada pago según su método (referencia, moneda y monto)
         pagos_ok, error = _normalizar_pagos(db, data)
@@ -1154,13 +1312,13 @@ def registrar_venta():
         lineas = []
         for item in items:
             if not isinstance(item, dict):
-                return jsonify({'error': 'Producto inválido'}), 400
+                return jsonify({'error': 'El producto no es válido'}), 400
             pid = _to_int(item.get('producto_id'))
             cantidad = _to_float(item.get('cantidad', 1))
             if pid <= 0 or cantidad <= 0:
-                return jsonify({'error': 'Cantidad inválida'}), 400
+                return jsonify({'error': 'La cantidad no es válida'}), 400
             if cantidad > 1_000_000:
-                return jsonify({'error': 'Cantidad demasiado grande: revisa el número'}), 400
+                return jsonify({'error': 'Cantidad demasiado grande: revise el número'}), 400
             lineas.append((pid, cantidad))
         cantidades_por_producto = {}
         for pid, cantidad in lineas:
@@ -1176,7 +1334,7 @@ def registrar_venta():
             if not prod:
                 return jsonify({'error': f'Producto #{pid} no encontrado'}), 404
             if (prod['precio_venta'] or 0) <= 0:
-                return jsonify({'error': f'{PREFIJO_MAL_PRODUCTO}"{prod["nombre"]}" tiene el precio en $0. Corrígelo en Inventario antes de venderlo.'}), 400
+                return jsonify({'error': f'{PREFIJO_MAL_PRODUCTO}"{prod["nombre"]}" tiene el precio en $0. Corríjalo en Inventario antes de venderlo.'}), 400
             if _es_por_unidad(prod) and abs(cantidad_total - round(cantidad_total)) > 1e-9:
                 return jsonify({'error': f'"{prod["nombre"]}" se vende por unidad: la cantidad debe ser un número entero (sin decimales)'}), 400
             if prod['stock'] + 1e-9 < cantidad_total:
@@ -1208,7 +1366,7 @@ def registrar_venta():
             p['monto'] = _dinero(p['monto'])
             if p['moneda'] == 'BS':
                 if not tasa:
-                    return jsonify({'error': 'No hay tasa del dólar. Defínela para cobrar en bolívares'}), 400
+                    return jsonify({'error': 'No hay tasa del dólar. Defínala para cobrar en bolívares'}), 400
                 esperado = p['monto'] * tasa
                 if p['ingresado'] > 0 and abs(p['ingresado'] - esperado) > TOLERANCIA_PAGO * tasa + 0.01:
                     return jsonify({'error': f'El monto en bolívares (Bs {p["ingresado"]:,.2f}) no corresponde a ${p["monto"]:.2f} con la tasa {tasa:g}'}), 400
@@ -1247,13 +1405,25 @@ def registrar_venta():
         return jsonify({'error': 'No se pudo registrar la venta. Ningún producto fue descontado.'}), 500
 
 
+# Marca como atendidas las solicitudes pendientes de una factura (cuando el administrador la modifica o anula)
+def _atender_solicitudes(db, gid, usuario, nota, tipos=('modificar', 'anular')):
+    marcas = ','.join('?' * len(tipos))
+    db.execute(f"UPDATE solicitudes_modificacion SET estado='atendida', resuelto_por=?, nota_resolucion=?, fecha_resolucion=? "
+               f"WHERE venta_grupo_id=? AND estado='pendiente' AND tipo IN ({marcas})",
+               [usuario, nota, datetime.now().isoformat(timespec='seconds'), gid, *tipos])
+
+
 # Edita cantidades y precios de una factura y ajusta el stock
 @app.route('/api/ventas/grupo/<int:gid>', methods=['PUT'])
 @admin_required
 def editar_venta_grupo(gid):
+    """Exige quién modifica y la observación (por qué). Todo cambio queda en el registro de cambios."""
     db = get_db()
     try:
         data = _body()
+        usuario, obs, error = _responsable(data, obligatoria=True)
+        if error:
+            return jsonify({'error': error}), 400
         eliminar_ids = {_to_int(v) for v in data['eliminar_ids']} if isinstance(data.get('eliminar_ids'), list) else set()
         items = data.get('items') if isinstance(data.get('items'), list) else []
         nuevo_metodo = _to_int(data.get('metodo_pago_id'))
@@ -1264,9 +1434,17 @@ def editar_venta_grupo(gid):
         pagos = db.execute("SELECT * FROM pagos_venta WHERE venta_grupo_id=? ORDER BY id", (gid,)).fetchall()
         por_id = {f['id']: f for f in filas}
         total_antes = _dinero(sum(f['total'] for f in filas))
+        nombres = {}   # id de producto -> nombre (para el registro de cambios)
+
+        def nombre_de(pid):
+            if pid not in nombres:
+                r = db.execute("SELECT nombre FROM productos WHERE id=?", (pid,)).fetchone()
+                nombres[pid] = r['nombre'] if r else f'Producto #{pid}'
+            return nombres[pid]
 
         # 1) Validar todo antes de escribir (todo o nada)
-        cambios = []   # (fila_venta, producto, nueva_cantidad, nuevo_precio)
+        cambios = []      # (fila_venta, producto, nueva_cantidad, nuevo_precio)
+        lineas_det = []   # lo que realmente cambió, para el registro
         for item in items:
             if not isinstance(item, dict):
                 continue
@@ -1277,21 +1455,35 @@ def editar_venta_grupo(gid):
             nueva_cant = _to_float(item.get('cantidad'), row['cantidad'])
             nuevo_prec = _to_float(item.get('precio_unitario'), row['precio_unitario'])
             if nueva_cant <= 0 or nuevo_prec < 0:
-                return jsonify({'error': 'Cantidad o precio inválido'}), 400
+                return jsonify({'error': 'La cantidad o el precio no es válido'}), 400
+            if _es_por_unidad(prod) and abs(nueva_cant - round(nueva_cant)) > 1e-9:
+                return jsonify({'error': f'"{prod["nombre"]}" se vende por unidad: la cantidad debe ser un número entero'}), 400
             extra = nueva_cant - row['cantidad']
             if extra > 1e-9 and prod['stock'] + 1e-9 < extra:
                 return jsonify({'error': f'Stock insuficiente para {prod["nombre"]}'}), 400
             cambios.append((row, prod, nueva_cant, nuevo_prec))
+            if abs(extra) > 1e-9 or abs(nuevo_prec - row['precio_unitario']) > 1e-9:
+                lineas_det.append({'producto': prod['nombre'], 'cantidad': [row['cantidad'], nueva_cant],
+                                   'precio': [row['precio_unitario'], nuevo_prec]})
         nuevos_totales = {c[0]['id']: _subtotal(c[3], c[2]) for c in cambios}
         total_despues = _dinero(sum(nuevos_totales.get(f['id'], f['total']) for f in filas if f['id'] not in eliminar_ids))
 
         if len(pagos) > 1 and abs(total_despues - total_antes) > 0.005:
-            return jsonify({'error': 'Esta factura se pagó con varios métodos. Si cambia el total, anúlala y factura de nuevo.'}), 400
+            return jsonify({'error': 'Esta factura se pagó con varios métodos. Si cambia el total, anúlela y emita una factura nueva.'}), 400
+        metodo_actual = pagos[0]['metodo_pago_id'] if pagos else filas[0]['metodo_pago_id']
+        ref_actual = (pagos[0]['referencia'] if pagos else filas[0]['pago_referencia']) or ''
+        ref_nueva = str(data.get('pago_referencia') or '')[:100] if 'pago_referencia' in data else None
         if nuevo_metodo:
             if not db.execute("SELECT id FROM metodos_pago WHERE id=?", (nuevo_metodo,)).fetchone():
-                return jsonify({'error': 'Método de pago inválido'}), 400
+                return jsonify({'error': 'El método de pago no es válido'}), 400
             if len(pagos) > 1 and nuevo_metodo != pagos[0]['metodo_pago_id']:
                 return jsonify({'error': 'Esta factura tiene pago mixto: no se puede cambiar el método de pago'}), 400
+        cambia_metodo = bool(nuevo_metodo) and len(pagos) <= 1 and nuevo_metodo != metodo_actual
+        cambia_ref = ref_nueva is not None and len(pagos) <= 1 and ref_nueva != str(ref_actual)
+        eliminadas_det = [{'producto': nombre_de(por_id[v]['producto_id']), 'cantidad': por_id[v]['cantidad'], 'precio': por_id[v]['precio_unitario']}
+                          for v in eliminar_ids if v in por_id]
+        if not (lineas_det or eliminadas_det or cambia_metodo or cambia_ref):
+            return jsonify({'error': 'No hay cambios para guardar'}), 400
 
         # 2) Líneas eliminadas: se devuelve su stock
         for vid in eliminar_ids:
@@ -1310,11 +1502,11 @@ def editar_venta_grupo(gid):
 
         # 4) Pagos: si la factura tiene un solo pago, se ajusta al nuevo total / método / referencia
         quedan = db.execute("SELECT COUNT(*) FROM ventas WHERE venta_grupo_id=?", (gid,)).fetchone()[0]
+        total_final = 0.0
         if quedan == 0:
             db.execute("DELETE FROM pagos_venta WHERE venta_grupo_id=?", (gid,))
         else:
             total_final = _dinero(db.execute("SELECT SUM(total) FROM ventas WHERE venta_grupo_id=?", (gid,)).fetchone()[0])
-            ref_nueva = str(data.get('pago_referencia') or '')[:100] if 'pago_referencia' in data else None
             if len(pagos) == 1:
                 p = pagos[0]
                 moneda_monto = (_dinero(Decimal(str(total_final)) * Decimal(str(p['tasa']))) if p['moneda'] == 'BS' and p['tasa']
@@ -1331,6 +1523,15 @@ def editar_venta_grupo(gid):
                 if ref_nueva is not None:
                     db.execute("UPDATE ventas SET pago_referencia=? WHERE venta_grupo_id=?", (ref_nueva, gid))
 
+        # 5) Registro de cambios (quién, cuándo, por qué y qué cambió) y solicitudes atendidas
+        detalle = {'lineas': lineas_det, 'eliminadas': eliminadas_det, 'total': [total_antes, total_final]}
+        if cambia_metodo:
+            nm = lambda i: (db.execute("SELECT nombre FROM metodos_pago WHERE id=?", (i,)).fetchone() or {'nombre': str(i)})['nombre']
+            detalle['metodo_pago'] = [nm(metodo_actual), nm(nuevo_metodo)]
+        if cambia_ref:
+            detalle['referencia'] = [ref_actual, ref_nueva]
+        _auditar(db, 'factura', gid, 'editar', usuario, obs, detalle)
+        _atender_solicitudes(db, gid, usuario, obs, tipos=('modificar',))   # una modificación no cumple una solicitud de anulación
         db.commit()
         return jsonify({'ok': True})
     except Exception as e:
@@ -1343,21 +1544,414 @@ def editar_venta_grupo(gid):
 @app.route('/api/ventas/grupo/<int:gid>', methods=['DELETE'])
 @admin_required
 def eliminar_venta_grupo(gid):
+    """Exige quién anula y la observación (por qué). La anulación queda en el registro de cambios."""
     db = get_db()
     try:
-        rows = db.execute("SELECT * FROM ventas WHERE venta_grupo_id=? ORDER BY id", (gid,)).fetchall()
+        usuario, obs, error = _responsable(_body(), obligatoria=True)
+        if error:
+            return jsonify({'error': error}), 400
+        rows = db.execute("SELECT v.*, p.nombre AS producto_nombre FROM ventas v JOIN productos p ON v.producto_id=p.id "
+                          "WHERE v.venta_grupo_id=? ORDER BY v.id", (gid,)).fetchall()
         if not rows:
             return jsonify({'error': 'Venta no encontrada'}), 404
+        pagos = db.execute("SELECT pv.monto_usd, m.nombre AS metodo FROM pagos_venta pv LEFT JOIN metodos_pago m ON pv.metodo_pago_id=m.id "
+                           "WHERE pv.venta_grupo_id=? ORDER BY pv.id", (gid,)).fetchall()
+        detalle = {'total': _dinero(sum(r['total'] for r in rows)),
+                   'lineas': [{'producto': r['producto_nombre'], 'cantidad': r['cantidad'], 'precio': r['precio_unitario']} for r in rows],
+                   'pagos': [{'metodo': p['metodo'] or 'Sin especificar', 'monto_usd': p['monto_usd']} for p in pagos]}
         for r in rows:
             db.execute("UPDATE productos SET stock=ROUND(stock+?, 3) WHERE id=?", (float(r['cantidad']), r['producto_id']))
         db.execute("DELETE FROM ventas WHERE venta_grupo_id=?", (gid,))
         db.execute("DELETE FROM pagos_venta WHERE venta_grupo_id=?", (gid,))
+        _auditar(db, 'factura', gid, 'anular', usuario, obs, detalle)
+        _atender_solicitudes(db, gid, usuario, obs)
         db.commit()
         return jsonify({'ok': True})
     except Exception as e:
         db.rollback()
         app.logger.error(f'Error eliminar venta: {e}')
         return jsonify({'error': 'No se pudo eliminar la venta'}), 500
+
+
+# ── CONSULTA DE FACTURAS Y SOLICITUDES DE MODIFICACIÓN ──────────
+# Estas dos primeras son para el trabajador (no piden contraseña y NO muestran costos ni ganancias).
+@app.route('/api/facturas', methods=['GET'])
+def listar_facturas():
+    """Lista de facturas (las más recientes primero). Se puede filtrar por número y por fechas."""
+    db = get_db()
+    numero = re.sub(r'\D', '', request.args.get('numero', ''))[:9]
+    fi, ff = request.args.get('fecha_inicio', ''), request.args.get('fecha_fin', '')
+    limite = min(max(_to_int(request.args.get('limite'), 50), 1), 200)
+    filtro, par = '', []
+    if numero: filtro += " AND CAST(venta_grupo_id AS CHAR) LIKE ?"; par.append(f"%{numero}%")
+    if fi: filtro += " AND DATE(fecha)>=?"; par.append(fi)
+    if ff: filtro += " AND DATE(fecha)<=?"; par.append(ff)
+    filas = db.execute("SELECT venta_grupo_id AS numero, MIN(fecha) AS fecha, SUM(total) AS total, COUNT(*) AS lineas "
+                       "FROM ventas WHERE venta_grupo_id > 0" + filtro +
+                       " GROUP BY venta_grupo_id ORDER BY venta_grupo_id DESC LIMIT ?", par + [limite]).fetchall()
+    if not filas:
+        return jsonify([])
+    ids = [f['numero'] for f in filas]
+    marcas = ','.join('?' * len(ids))
+    metodos, estados, modificadas = {}, {}, set()
+    for r in db.execute(f"SELECT pv.venta_grupo_id AS gid, m.nombre AS metodo FROM pagos_venta pv "
+                        f"LEFT JOIN metodos_pago m ON pv.metodo_pago_id=m.id WHERE pv.venta_grupo_id IN ({marcas}) ORDER BY pv.id", ids).fetchall():
+        metodos.setdefault(r['gid'], []).append(r['metodo'] or 'Sin especificar')
+    for r in db.execute(f"SELECT venta_grupo_id AS gid, estado, tipo FROM solicitudes_modificacion WHERE venta_grupo_id IN ({marcas}) ORDER BY id", ids).fetchall():
+        estados[r['gid']] = (r['estado'], r['tipo'])
+    for r in db.execute(f"SELECT DISTINCT entidad_id FROM auditoria WHERE entidad='factura' AND accion='editar' AND entidad_id IN ({marcas})", ids).fetchall():
+        modificadas.add(r['entidad_id'])
+    return jsonify([{'numero': f['numero'], 'fecha': f['fecha'], 'total': _dinero(f['total']), 'lineas': f['lineas'],
+                     'metodo_pago_nombre': ' + '.join(metodos.get(f['numero'], [])) or 'Sin especificar',
+                     'solicitud': (estados.get(f['numero']) or (None, None))[0], 'solicitud_tipo': (estados.get(f['numero']) or (None, None))[1],
+                     'modificada': f['numero'] in modificadas} for f in filas])
+
+
+@app.route('/api/facturas/<int:gid>', methods=['GET'])
+def detalle_factura(gid):
+    """Detalle de una factura: productos, pagos, solicitudes y cambios (sin costos ni ganancias)."""
+    db = get_db()
+    filas = db.execute("SELECT v.*, p.nombre AS producto_nombre, p.unidad AS unidad FROM ventas v "
+                       "JOIN productos p ON v.producto_id=p.id WHERE v.venta_grupo_id=? ORDER BY v.id", (gid,)).fetchall()
+    if not filas:
+        return jsonify({'error': f'No existe la factura #{gid}'}), 404
+    pagos = db.execute("SELECT pv.*, m.nombre AS metodo FROM pagos_venta pv LEFT JOIN metodos_pago m ON pv.metodo_pago_id=m.id "
+                       "WHERE pv.venta_grupo_id=? ORDER BY pv.id", (gid,)).fetchall()
+    solicitudes = db.execute("SELECT * FROM solicitudes_modificacion WHERE venta_grupo_id=? ORDER BY id DESC", (gid,)).fetchall()
+    f0 = filas[0]
+    return jsonify({
+        'numero': gid, 'fecha': f0['fecha'], 'notas': f0['notas'] or '',
+        'tasa_bs': f0['tasa_bs'] or _mapa_tasas(db).get(str(f0['fecha'])[:10]),
+        'total': _dinero(sum(f['total'] for f in filas)),
+        'items': [{'producto_nombre': f['producto_nombre'], 'cantidad': f['cantidad'], 'unidad': f['unidad'],
+                   'precio_unitario': f['precio_unitario'], 'total': f['total']} for f in filas],
+        'pagos': [{'metodo_pago_nombre': p['metodo'] or 'Sin especificar', 'moneda': p['moneda'], 'monto_usd': p['monto_usd'],
+                   'monto_moneda': p['monto_moneda'], 'referencia': p['referencia'] or ''} for p in pagos],
+        'solicitudes': [{'id': q['id'], 'solicitante': q['solicitante'], 'tipo': q['tipo'], 'motivo': q['motivo'], 'estado': q['estado'],
+                         'fecha': q['fecha_solicitud'], 'resuelto_por': q['resuelto_por'], 'nota': q['nota_resolucion'] or ''} for q in solicitudes],
+        'cambios': _cambios_de(db, 'factura', gid),
+    })
+
+
+@app.route('/api/solicitudes-modificacion', methods=['POST'])
+def crear_solicitud():
+    """El trabajador pide modificar o anular (devolución) una factura: debe indicar su nombre, el número y el motivo."""
+    db = get_db()
+    try:
+        data = _body()
+        gid = _to_int(data.get('venta_grupo_id'))
+        nombre = _texto(data.get('nombre'), 80)
+        motivo = _texto(data.get('motivo'), 500)
+        tipo = 'anular' if str(data.get('tipo') or '') == 'anular' else 'modificar'
+        errores = []
+        if len(nombre) < 2 or not re.search(r'[^\W\d_]', nombre):
+            errores.append('Ingrese su nombre')
+        if gid <= 0:
+            errores.append('Ingrese el número de la factura')
+        if len(motivo) < 8:
+            errores.append('Indique el motivo de la anulación (mínimo 8 letras)' if tipo == 'anular' else 'Explique el error de la factura (mínimo 8 letras)')
+        if errores:
+            return jsonify({'error': '. '.join(errores), 'errores': errores}), 400
+        if not db.execute("SELECT 1 FROM ventas WHERE venta_grupo_id=? LIMIT 1", (gid,)).fetchone():
+            return jsonify({'error': f'No existe la factura #{gid}'}), 404
+        previa = db.execute("SELECT solicitante FROM solicitudes_modificacion WHERE venta_grupo_id=? AND estado='pendiente' AND tipo=? LIMIT 1", (gid, tipo)).fetchone()
+        if previa:
+            return jsonify({'error': f'La factura #{gid} ya tiene una solicitud de {"anulación" if tipo == "anular" else "modificación"} pendiente de {previa["solicitante"]}'}), 409
+        cur = db.execute("INSERT INTO solicitudes_modificacion (venta_grupo_id, solicitante, tipo, motivo, estado, fecha_solicitud) VALUES (?,?,?,?,?,?)",
+                         (gid, nombre, tipo, motivo, 'pendiente', datetime.now().isoformat(timespec='seconds')))
+        db.commit()
+        return jsonify({'ok': True, 'id': cur.lastrowid}), 201
+    except Exception as e:
+        db.rollback()
+        app.logger.error(f'Error crear solicitud: {e}')
+        return jsonify({'error': 'No se pudo enviar la solicitud'}), 500
+
+
+@app.route('/api/solicitudes-modificacion', methods=['GET'])
+@admin_required
+def listar_solicitudes():
+    """Solicitudes de los trabajadores (por defecto las pendientes; ?estado=todas muestra también las atendidas)."""
+    db = get_db()
+    solo_pendientes = request.args.get('estado', 'pendiente') != 'todas'
+    filas = db.execute(
+        "SELECT s.*, (SELECT SUM(v.total) FROM ventas v WHERE v.venta_grupo_id=s.venta_grupo_id) AS total, "
+        "(SELECT MIN(v.fecha) FROM ventas v WHERE v.venta_grupo_id=s.venta_grupo_id) AS fecha_factura "
+        "FROM solicitudes_modificacion s" + (" WHERE s.estado='pendiente'" if solo_pendientes else "") +
+        " ORDER BY s.id DESC LIMIT 200").fetchall()
+    pendientes = db.execute("SELECT COUNT(*) FROM solicitudes_modificacion WHERE estado='pendiente'").fetchone()[0]
+    return jsonify({'pendientes': pendientes, 'solicitudes': [{
+        'id': f['id'], 'venta_grupo_id': f['venta_grupo_id'], 'solicitante': f['solicitante'], 'tipo': f['tipo'], 'motivo': f['motivo'],
+        'estado': f['estado'], 'fecha': f['fecha_solicitud'], 'resuelto_por': f['resuelto_por'], 'nota': f['nota_resolucion'] or '',
+        'fecha_resolucion': f['fecha_resolucion'], 'total': _dinero(f['total'] or 0), 'fecha_factura': f['fecha_factura']} for f in filas]})
+
+
+@app.route('/api/solicitudes-modificacion/<int:sid>', methods=['PUT'])
+@admin_required
+def rechazar_solicitud(sid):
+    """El administrador rechaza una solicitud indicando quién la rechaza y por qué."""
+    db = get_db()
+    try:
+        usuario, obs, error = _responsable(_body(), obligatoria=True)
+        if error:
+            return jsonify({'error': error}), 400
+        sol = db.execute("SELECT * FROM solicitudes_modificacion WHERE id=?", (sid,)).fetchone()
+        if not sol:
+            return jsonify({'error': 'Solicitud no encontrada'}), 404
+        if sol['estado'] != 'pendiente':
+            return jsonify({'error': 'Esa solicitud ya fue atendida'}), 400
+        db.execute("UPDATE solicitudes_modificacion SET estado='rechazada', resuelto_por=?, nota_resolucion=?, fecha_resolucion=? WHERE id=?",
+                   (usuario, obs, datetime.now().isoformat(timespec='seconds'), sid))
+        _auditar(db, 'factura', sol['venta_grupo_id'], 'rechazar_solicitud', usuario, obs,
+                 {'solicitante': sol['solicitante'], 'motivo': sol['motivo'], 'tipo': sol['tipo']})
+        db.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        db.rollback()
+        app.logger.error(f'Error rechazar solicitud: {e}')
+        return jsonify({'error': 'No se pudo rechazar la solicitud'}), 500
+
+
+# ── REGISTROS MENSUALES DE VENTAS (administrador) ───────────────
+# El historial de ventas muestra el mes en curso. Cada mes anterior queda guardado como un registro que se puede
+# ver, descargar (Excel) y eliminar. Las ventas no se mueven ni se borran por sí solas: el panel y los reportes no cambian.
+MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre']
+SQL_MES = "SUBSTR(CAST(DATE(fecha) AS CHAR), 1, 7)"   # 'AAAA-MM' de la fecha de una venta (sirve en MySQL)
+
+
+def _mes_actual():
+    """Mes en curso con formato AAAA-MM."""
+    return date.today().strftime('%Y-%m')
+
+
+def _nombre_mes(mes):
+    """'2026-11' -> 'noviembre de 2026'."""
+    return f"{MESES[int(mes[5:7]) - 1]} de {mes[:4]}"
+
+
+def _error_mes(mes):
+    """Valida un mes de registro: debe tener formato AAAA-MM y ser anterior al mes en curso."""
+    if not re.fullmatch(r'\d{4}-(0[1-9]|1[0-2])', mes or ''):
+        return 'El mes indicado no es válido'
+    if mes >= _mes_actual():
+        return 'El mes en curso todavía no se cierra'
+    return None
+
+
+def _rango_mes(mes):
+    """Primer y último día del mes (AAAA-MM-DD)."""
+    return f"{mes}-01", f"{mes}-{calendar.monthrange(int(mes[:4]), int(mes[5:7]))[1]:02d}"
+
+
+@app.route('/api/registros-mensuales', methods=['GET'])
+@admin_required
+def listar_registros_mensuales():
+    """Meses anteriores al actual que tienen ventas (el más reciente primero)."""
+    db = get_db()
+    filas = db.execute(
+        f"""SELECT mes, COUNT(DISTINCT venta_grupo_id) AS facturas, SUM(total) AS total, SUM(ganancia) AS ganancia
+            FROM (SELECT {SQL_MES} AS mes, venta_grupo_id, total, ganancia FROM ventas WHERE venta_grupo_id > 0) t
+            WHERE mes < ? GROUP BY mes ORDER BY mes DESC""", (_mes_actual(),)).fetchall()
+    return jsonify({'mes_actual': _mes_actual(), 'mes_actual_nombre': _nombre_mes(_mes_actual()),
+                    'registros': [{'mes': f['mes'], 'nombre': _nombre_mes(f['mes']), 'facturas': f['facturas'],
+                                   'total': _dinero(f['total'] or 0), 'ganancia': _dinero(f['ganancia'] or 0)} for f in filas]})
+
+
+@app.route('/api/registros-mensuales/<mes>', methods=['GET'])
+@admin_required
+def ver_registro_mensual(mes):
+    """Detalle de un mes cerrado: totales, ventas por método de pago, por día y cada factura."""
+    error = _error_mes(mes)
+    if error:
+        return jsonify({'error': error}), 400
+    db = get_db()
+    fi, ff = _rango_mes(mes)
+    facturas = db.execute(
+        f"""SELECT venta_grupo_id AS numero, MIN(fecha) AS fecha, SUM(total) AS total, SUM(ganancia) AS ganancia, COUNT(*) AS lineas
+            FROM ventas WHERE venta_grupo_id > 0 AND {SQL_MES} = ? GROUP BY venta_grupo_id ORDER BY venta_grupo_id""", (mes,)).fetchall()
+    if not facturas:
+        return jsonify({'error': 'Ese mes no tiene ventas registradas'}), 404
+    rep = _datos_reporte(db, fi, ff, tasa_vigente() or 0)
+    metodo_de, _ = _textos_de_pago(db, fi, ff)
+    return jsonify({
+        'mes': mes, 'nombre': _nombre_mes(mes),
+        'facturas_total': rep['num_ventas'], 'total': _dinero(rep['ingresos']), 'ganancia': _dinero(rep['ganancia']),
+        'total_bs': _dinero(rep['ingresos_bs']),
+        'metodos': [{'nombre': m['nombre'], 'facturas': m['n'], 'total': _dinero(m['t'] or 0)} for m in rep['metodos']],
+        'dias': [{'fecha': str(d['d']), 'facturas': d['n'], 'total': _dinero(d['t'] or 0), 'ganancia': _dinero(d['g'] or 0), 'tasa': d['tasa_dia']} for d in reversed(rep['por_dia'])],
+        'facturas': [{'numero': f['numero'], 'fecha': f['fecha'], 'lineas': f['lineas'], 'total': _dinero(f['total'] or 0),
+                      'ganancia': _dinero(f['ganancia'] or 0), 'metodo_pago_nombre': metodo_de.get(f['numero'], 'Sin especificar')} for f in facturas]})
+
+
+def _excel_registro_mensual(db, mes):
+    """Excel del registro de un mes: hoja Resumen (totales, métodos y días) y hoja Ventas (una fila por producto vendido)."""
+    fi, ff = _rango_mes(mes)
+    rep = _datos_reporte(db, fi, ff, tasa_vigente() or 0)
+    metodo_de, ref_de = _textos_de_pago(db, fi, ff)
+    mapa = _mapa_tasas(db)
+    azul = PatternFill('solid', fgColor='1F3A5F')
+    cab = Font(name='Calibri', bold=True, color='FFFFFF')
+    titulo = Font(name='Calibri', bold=True, size=14, color='1F3A5F')
+    borde = Border(*(Side(style='thin', color='C5CEDA'),) * 4)
+    dinero = '#,##0.00'
+
+    def encabezado(ws, fila, textos):
+        for i, t in enumerate(textos, 1):
+            c = ws.cell(row=fila, column=i, value=t); c.fill = azul; c.font = cab
+            c.alignment = Alignment(horizontal='center', vertical='center', wrap_text=True); c.border = borde
+
+    def fila_datos(ws, fila, valores, formatos=()):
+        for i, v in enumerate(valores, 1):
+            c = ws.cell(row=fila, column=i, value=v); c.border = borde
+            if i - 1 < len(formatos) and formatos[i - 1]: c.number_format = formatos[i - 1]
+
+    def anchos(ws, lista):
+        for i, w in enumerate(lista, 1):
+            ws.column_dimensions[get_column_letter(i)].width = w
+
+    wb = openpyxl.Workbook()
+    ws = wb.active; ws.title = 'Resumen'
+    ws['A1'] = f"{NOMBRE_TIENDA} — Registro de ventas de {_nombre_mes(mes)}"; ws['A1'].font = titulo
+    ws['A2'] = f"Generado el {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    fila = 4
+    for etiqueta, valor, fmt in (('Facturas', rep['num_ventas'], '0'), ('Ingresos ($)', rep['ingresos'], dinero),
+                                 ('Ganancia ($)', rep['ganancia'], dinero), ('Ingresos (Bs, con la tasa de cada día)', rep['ingresos_bs'], dinero)):
+        ws.cell(row=fila, column=1, value=etiqueta).font = Font(bold=True)
+        c = ws.cell(row=fila, column=2, value=valor); c.number_format = fmt
+        fila += 1
+    fila += 1
+    ws.cell(row=fila, column=1, value='Ventas por método de pago').font = titulo; fila += 1
+    encabezado(ws, fila, ['Método de pago', 'Facturas', 'Total ($)', 'Total (Bs)']); fila += 1
+    for m in rep['metodos']:
+        fila_datos(ws, fila, [m['nombre'], m['n'], m['t'] or 0, m['tbs'] or 0], [None, '0', dinero, dinero]); fila += 1
+    fila += 1
+    ws.cell(row=fila, column=1, value='Ventas por día').font = titulo; fila += 1
+    encabezado(ws, fila, ['Fecha', 'Facturas', 'Unidades', 'Ingresos ($)', 'Ingresos (Bs)', 'Ganancia ($)', 'Tasa del día']); fila += 1
+    for d in reversed(rep['por_dia']):
+        fila_datos(ws, fila, [str(d['d']), d['n'], d['u'] or 0, d['t'] or 0, d['tbs'] or 0, d['g'] or 0, d['tasa_dia'] or ''],
+                   [None, '0', '#,##0.###', dinero, dinero, dinero, dinero]); fila += 1
+    anchos(ws, [38, 14, 14, 16, 18, 16, 14])
+
+    wv = wb.create_sheet('Ventas')
+    encabezado(wv, 1, ['Factura', 'Fecha', 'Hora', 'Producto', 'Cantidad', 'Unidad', 'Precio ($)', 'Subtotal ($)', 'Ganancia ($)',
+                       'Método de pago', 'Referencia', 'Tasa (Bs)', 'Subtotal (Bs)'])
+    lineas = db.execute(
+        f"""SELECT v.*, p.nombre AS producto, p.unidad AS unidad FROM ventas v JOIN productos p ON v.producto_id=p.id
+            WHERE v.venta_grupo_id > 0 AND {SQL_MES.replace('fecha', 'v.fecha')} = ? ORDER BY v.venta_grupo_id, v.id""", (mes,)).fetchall()
+    for i, v in enumerate(lineas, 2):
+        f = str(v['fecha'])
+        tasa = v['tasa_bs'] or mapa.get(f[:10]) or 0
+        fila_datos(wv, i, [v['venta_grupo_id'], f[:10], f[11:16], v['producto'], v['cantidad'], v['unidad'], v['precio_unitario'], v['total'], v['ganancia'],
+                           metodo_de.get(v['venta_grupo_id'], 'Sin especificar'), ref_de.get(v['venta_grupo_id'], ''), tasa or '', (v['total'] or 0) * tasa if tasa else ''],
+                   [None, None, None, None, '#,##0.###', None, '#,##0.00##', dinero, dinero, None, None, dinero, dinero])
+    anchos(wv, [10, 12, 8, 34, 10, 10, 12, 14, 14, 26, 18, 12, 16])
+    wv.freeze_panes = 'A2'
+    wv.auto_filter.ref = f"A1:M{max(len(lineas) + 1, 2)}"
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    return buf
+
+
+@app.route('/api/registros-mensuales/<mes>/excel', methods=['GET'])
+@admin_required
+def descargar_registro_mensual(mes):
+    """Descarga el registro de un mes cerrado en Excel (cada venta con sus productos y pagos)."""
+    error = _error_mes(mes)
+    if error:
+        return jsonify({'error': error}), 400
+    db = get_db()
+    if not db.execute(f"SELECT 1 FROM ventas WHERE venta_grupo_id > 0 AND {SQL_MES} = ? LIMIT 1", (mes,)).fetchone():
+        return jsonify({'error': 'Ese mes no tiene ventas registradas'}), 404
+    return send_file(_excel_registro_mensual(db, mes), as_attachment=True, download_name=f'registro_ventas_{mes}.xlsx',
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+@app.route('/api/registros-mensuales/<mes>', methods=['DELETE'])
+@admin_required
+def eliminar_registro_mensual(mes):
+    """Elimina el registro de un mes cerrado junto con sus ventas. Exige nombre y observación y queda anotado en el registro de cambios."""
+    db = get_db()
+    try:
+        error = _error_mes(mes)
+        if error:
+            return jsonify({'error': error}), 400
+        usuario, obs, error = _responsable(_body(), obligatoria=True)
+        if error:
+            return jsonify({'error': error}), 400
+        res = db.execute(f"SELECT COUNT(DISTINCT venta_grupo_id), SUM(total), SUM(ganancia) FROM ventas WHERE venta_grupo_id > 0 AND {SQL_MES} = ?", (mes,)).fetchone()
+        if not res[0]:
+            return jsonify({'error': 'Ese mes no tiene ventas registradas'}), 404
+        sub = f"SELECT DISTINCT venta_grupo_id FROM ventas WHERE {SQL_MES} = ?"
+        ahora = datetime.now().isoformat(timespec='seconds')
+        db.execute(f"UPDATE solicitudes_modificacion SET estado='rechazada', resuelto_por=?, nota_resolucion='Se eliminó el registro mensual', fecha_resolucion=? "
+                   f"WHERE estado='pendiente' AND venta_grupo_id IN ({sub})", (usuario, ahora, mes))
+        db.execute(f"DELETE FROM pagos_venta WHERE venta_grupo_id IN ({sub})", (mes,))
+        db.execute(f"DELETE FROM ventas WHERE {SQL_MES} = ?", (mes,))
+        _auditar(db, 'registro', int(mes.replace('-', '')), 'eliminar_registro', usuario, obs,
+                 {'mes': mes, 'facturas': res[0], 'total': _dinero(res[1] or 0), 'ganancia': _dinero(res[2] or 0)})
+        db.commit()
+        return jsonify({'ok': True})
+    except Exception as e:
+        db.rollback()
+        app.logger.error(f'Error eliminar registro mensual: {e}')
+        return jsonify({'error': 'No se pudo eliminar el registro mensual'}), 500
+
+
+# ── REGISTRO DE CAMBIOS (administrador) ─────────────────────────
+@app.route('/api/cambios', methods=['GET'])
+@admin_required
+def listar_cambios():
+    """Cambios hechos a facturas y productos (quién, cuándo y por qué). Por defecto, los pendientes de revisar."""
+    db = get_db()
+    estado = request.args.get('estado', 'pendiente')
+    entidad = request.args.get('entidad', 'todas')
+    limite = min(max(_to_int(request.args.get('limite'), 100), 1), 300)
+    filtro, par = '', []
+    if estado != 'todos': filtro += " AND revisado = 0"
+    if entidad in ('factura', 'producto'): filtro += " AND entidad = ?"; par.append(entidad)
+    filas = db.execute("SELECT * FROM auditoria WHERE 1=1" + filtro + " ORDER BY id DESC LIMIT ?", par + [limite]).fetchall()
+    pendientes = db.execute("SELECT COUNT(*) FROM auditoria WHERE revisado = 0").fetchone()[0]
+    salida = []
+    for f in filas:
+        try:
+            det = json.loads(f['detalle']) if f['detalle'] else None
+        except (ValueError, TypeError):
+            det = None
+        if f['entidad'] == 'factura':
+            titulo = f"Factura #{f['entidad_id']}"
+        elif f['entidad'] == 'registro':
+            titulo = f"Registro mensual: {_nombre_mes((det or {}).get('mes') or '0001-01') if det else f['entidad_id']}"
+        else:
+            titulo = f"Producto: {(det or {}).get('nombre') or '#' + str(f['entidad_id'])}" 
+        salida.append({'id': f['id'], 'fecha': f['fecha'], 'entidad': f['entidad'], 'entidad_id': f['entidad_id'], 'titulo': titulo,
+                       'accion': f['accion'], 'usuario': f['usuario'], 'observacion': f['observacion'] or '', 'detalle': det,
+                       'revisado': bool(f['revisado']), 'fecha_revision': f['fecha_revision']})
+    return jsonify({'pendientes': pendientes, 'cambios': salida})
+
+
+@app.route('/api/cambios/<int:cid>/revisar', methods=['PUT'])
+@admin_required
+def revisar_cambio(cid):
+    """El administrador acepta un cambio: queda como revisado y sale de la lista de pendientes."""
+    db = get_db()
+    if not db.execute("SELECT id FROM auditoria WHERE id=?", (cid,)).fetchone():
+        return jsonify({'error': 'Cambio no encontrado'}), 404
+    db.execute("UPDATE auditoria SET revisado=1, fecha_revision=? WHERE id=? AND revisado=0", (datetime.now().isoformat(timespec='seconds'), cid))
+    db.commit()
+    return jsonify({'ok': True})
+
+
+@app.route('/api/cambios/revisar-todos', methods=['POST'])
+@admin_required
+def revisar_todos_los_cambios():
+    """Acepta todos los cambios pendientes (opcionalmente solo los de facturas o de productos)."""
+    db = get_db()
+    entidad = str(_body().get('entidad') or '')
+    ahora = datetime.now().isoformat(timespec='seconds')
+    if entidad in ('factura', 'producto'):
+        db.execute("UPDATE auditoria SET revisado=1, fecha_revision=? WHERE revisado=0 AND entidad=?", (ahora, entidad))
+    else:
+        db.execute("UPDATE auditoria SET revisado=1, fecha_revision=? WHERE revisado=0", (ahora,))
+    db.commit()
+    return jsonify({'ok': True})
 
 
 # ── FACTURAS EN PAUSA (Facturación; no requiere admin) ──────────
@@ -1422,7 +2016,7 @@ def pausar_factura():
         if error:
             return jsonify({'error': error}), 400
         if db.execute("SELECT COUNT(*) FROM facturas_pausadas").fetchone()[0] >= MAX_PAUSADAS:
-            return jsonify({'error': f'Hay demasiadas facturas en pausa (máximo {MAX_PAUSADAS}). Retoma o elimina alguna.'}), 400
+            return jsonify({'error': f'Hay demasiadas facturas en pausa (máximo {MAX_PAUSADAS}). Retome o elimine alguna.'}), 400
         nombre = str(data.get('nombre') or '').strip()[:100] or 'Factura en pausa'
         notas = str(data.get('notas') or '')[:500]
         cur = db.execute("INSERT INTO facturas_pausadas (nombre, notas, items_json, fecha_creacion) VALUES (?,?,?,?)",
@@ -1521,8 +2115,8 @@ def dashboard():
 
 # ── HELPERS COMPARTIDOS PARA REPORTES ──────────────────────────
 def _datos_reporte(db, fi, ff, tasa=0):
-    """Consulta los datos comunes de los reportes. Los montos en Bs usan la tasa de cada venta
-    (si la venta no la guardó, la tasa actual)."""
+    """Consulta los datos comunes de los reportes. Los montos en Bs usan la tasa de CADA venta; si no la guardó,
+    la tasa registrada ese día (tasas_dia); y solo si tampoco existe, la tasa actual."""
     tasa = tasa or 0
     # Totales de inventario
     tp2 = db.execute("SELECT COUNT(*) FROM productos").fetchone()[0]
@@ -1536,38 +2130,56 @@ def _datos_reporte(db, fi, ff, tasa=0):
         return sql, par
 
     # Totales de ventas del período
-    f, pf = filtro('fecha')
-    rv = db.execute("SELECT COUNT(DISTINCT venta_grupo_id),SUM(total),SUM(ganancia),SUM(total*COALESCE(tasa_bs,?)) "
-                    "FROM ventas WHERE 1=1" + f, [tasa] + pf).fetchone()
+    f, pf = filtro('v.fecha')
+    rv = db.execute("""SELECT COUNT(DISTINCT v.venta_grupo_id), SUM(v.total), SUM(v.ganancia),
+                       SUM(v.total*COALESCE(v.tasa_bs, td.tasa, ?))
+                       FROM ventas v LEFT JOIN tasas_dia td ON td.fecha = DATE(v.fecha) WHERE 1=1""" + f, [tasa] + pf).fetchone()
 
     # Top 10 de productos del período
-    f, pf = filtro('v.fecha')
     top = db.execute("""SELECT p.nombre,p.categoria,SUM(v.cantidad) as c,SUM(v.total) as t,SUM(v.ganancia) as g,
-                        SUM(v.total*COALESCE(v.tasa_bs,?)) as tbs
-                        FROM ventas v JOIN productos p ON v.producto_id=p.id WHERE 1=1""" + f +
+                        SUM(v.total*COALESCE(v.tasa_bs, td.tasa, ?)) as tbs
+                        FROM ventas v JOIN productos p ON v.producto_id=p.id
+                        LEFT JOIN tasas_dia td ON td.fecha = DATE(v.fecha) WHERE 1=1""" + f +
                      " GROUP BY p.id, p.nombre, p.categoria ORDER BY c DESC LIMIT 10", [tasa] + pf).fetchall()
 
-    # Ventas agrupadas por día
-    f, pf = filtro('fecha')
-    por_dia = db.execute("SELECT DATE(fecha) as d,COUNT(DISTINCT venta_grupo_id) as n,SUM(cantidad) as u,SUM(total) as t,"
-                         "SUM(ganancia) as g,SUM(total*COALESCE(tasa_bs,?)) as tbs FROM ventas WHERE 1=1" + f +
-                         " GROUP BY DATE(fecha) ORDER BY d DESC", [tasa] + pf).fetchall()
+    # Ventas agrupadas por día, con la tasa de ese día
+    por_dia = db.execute("""SELECT DATE(v.fecha) as d,COUNT(DISTINCT v.venta_grupo_id) as n,SUM(v.cantidad) as u,SUM(v.total) as t,
+                            SUM(v.ganancia) as g,SUM(v.total*COALESCE(v.tasa_bs, td.tasa, ?)) as tbs,
+                            MAX(COALESCE(v.tasa_bs, td.tasa)) as tasa_dia
+                            FROM ventas v LEFT JOIN tasas_dia td ON td.fecha = DATE(v.fecha) WHERE 1=1""" + f +
+                         " GROUP BY DATE(v.fecha) ORDER BY d DESC", [tasa] + pf).fetchall()
 
     # Ventas agrupadas por método de pago (cada pago de una factura mixta cuenta en su método)
-    f, pf = filtro('f.fecha')
+    fm, pm = filtro('f.fecha')
     metodos = db.execute("""SELECT m.nombre, COUNT(DISTINCT pv.venta_grupo_id) as n, SUM(pv.monto_usd) as t,
-                            SUM(pv.monto_usd*COALESCE(pv.tasa,?)) as tbs
+                            SUM(pv.monto_usd*COALESCE(pv.tasa, td.tasa, ?)) as tbs
                             FROM pagos_venta pv
                             JOIN (SELECT venta_grupo_id, MIN(fecha) AS fecha FROM ventas GROUP BY venta_grupo_id) f
                               ON f.venta_grupo_id=pv.venta_grupo_id
-                            JOIN metodos_pago m ON pv.metodo_pago_id=m.id WHERE 1=1""" + f +
-                          " GROUP BY m.id, m.nombre ORDER BY t DESC", [tasa] + pf).fetchall()
+                            LEFT JOIN tasas_dia td ON td.fecha = DATE(f.fecha)
+                            JOIN metodos_pago m ON pv.metodo_pago_id=m.id WHERE 1=1""" + fm +
+                          " GROUP BY m.id, m.nombre ORDER BY t DESC", [tasa] + pm).fetchall()
+
+    # Si el reporte es de un solo día, se muestra la tasa de ese día
+    tasa_dia = None
+    if fi and fi == ff:
+        td = db.execute("SELECT tasa FROM tasas_dia WHERE fecha=?", (fi,)).fetchone()
+        tasa_dia = td['tasa'] if td else None
 
     return {
         'total_productos': tp2, 'valor_inventario': vi2, 'stock_bajo': sb2,
         'num_ventas': rv[0] or 0, 'ingresos': rv[1] or 0, 'ganancia': rv[2] or 0, 'ingresos_bs': rv[3] or 0,
-        'top': top, 'por_dia': por_dia, 'metodos': metodos,
+        'top': top, 'por_dia': por_dia, 'metodos': metodos, 'tasa_dia': tasa_dia,
     }
+
+
+def _texto_tasa(rep, fi, ff, tasa):
+    """Frase sobre la tasa usada en el reporte (la del día si es de un solo día)."""
+    if fi and fi == ff:
+        if rep['tasa_dia']:
+            return f"Tasa del {fi}: 1 USD = {rep['tasa_dia']:,.2f} Bs (la de ese día)"
+        return (f"Tasa: 1 USD = {tasa:,.2f} Bs (no hay tasa registrada de ese día: se usó la actual)" if tasa else "Sin tasa")
+    return "Bs de las ventas con la tasa de cada día" + (f" | Inventario con la tasa de hoy: {tasa:,.2f}" if tasa else "")
 
 
 def _textos_de_pago(db, fi, ff):
@@ -1624,12 +2236,12 @@ def exportar_excel():
 
     # Texto del período y de la tasa para el encabezado
     periodo = f"{fi}  →  {ff}" if fi else f"Completo — {date.today().strftime('%d/%m/%Y')}"
-    tasa_txt = f"Tasa: 1 USD = {tasa:,.2f} Bs" if tasa else "Sin tasa"
+    tasa_txt = _texto_tasa(rep, fi, ff, tasa)
 
     # Hoja 1: resumen ejecutivo (indicadores, métodos de pago y top 10)
     ws1 = wb.active; ws1.title = "Resumen"; ws1.sheet_view.showGridLines = False
     ws1.merge_cells('A1:G1')
-    hc(ws1, 1, 1, f"🏪  {NOMBRE_TIENDA} — REPORTE EJECUTIVO", bg=CP, sz=15)
+    hc(ws1, 1, 1, f"{NOMBRE_TIENDA} — Reporte ejecutivo", bg=CP, sz=15)
     ws1.row_dimensions[1].height = 42
     ws1.merge_cells('A2:G2')
     hc(ws1, 2, 1, f"Período: {periodo}     |     {tasa_txt}", bg=CS, sz=10, bold=False)
@@ -1638,7 +2250,7 @@ def exportar_excel():
     ing = rep['ingresos']; gan = rep['ganancia']; vi2 = rep['valor_inventario']
 
     ws1.merge_cells('A4:G4')
-    hc(ws1, 4, 1, "INDICADORES CLAVE", bg="0A2848", sz=12); ws1.row_dimensions[4].height = 26
+    hc(ws1, 4, 1, "Indicadores clave", bg="0A2848", sz=12); ws1.row_dimensions[4].height = 26
     kl = ["Productos", "Valor Inv. $", "Valor Inv. Bs", "Ventas", "Ingresos $", "Ingresos Bs", "Ganancia $"]
     kv = [rep['total_productos'], f"${vi2:,.2f}", f"Bs {vi2*tasa:,.0f}" if tasa else "—", rep['num_ventas'],
           f"${ing:,.2f}", f"Bs {rep['ingresos_bs']:,.0f}" if rep['ingresos_bs'] else "—", f"${gan:,.2f}"]
@@ -1648,7 +2260,7 @@ def exportar_excel():
         hc(ws1, 6, i, v, bg=bg, sz=13); ws1.row_dimensions[6].height = 34
 
     ws1.merge_cells('A8:D8')
-    hc(ws1, 8, 1, "💳  VENTAS POR MÉTODO DE PAGO", bg="0A2848", sz=12); ws1.row_dimensions[8].height = 26
+    hc(ws1, 8, 1, "Ventas por método de pago", bg="0A2848", sz=12); ws1.row_dimensions[8].height = 26
     for i, l in enumerate(["Método", "Nº Ventas", "Total $", "Total Bs"], 1):
         hc(ws1, 9, i, l, bg=CA, sz=10); ws1.row_dimensions[9].height = 24
     fila_m = 10
@@ -1665,7 +2277,7 @@ def exportar_excel():
 
     fila_top = fila_m + 2
     ws1.merge_cells(f'A{fila_top}:G{fila_top}')
-    hc(ws1, fila_top, 1, "🏆  TOP 10 PRODUCTOS", bg="0A2848", sz=12); ws1.row_dimensions[fila_top].height = 26
+    hc(ws1, fila_top, 1, "Los 10 productos más vendidos", bg="0A2848", sz=12); ws1.row_dimensions[fila_top].height = 26
     fila_top += 1
     for i, l in enumerate(["#", "Producto", "Categoría", "Cant.", "Ingresos $", "Ingresos Bs", "Ganancia $"], 1):
         hc(ws1, fila_top, i, l, bg=CA, sz=10); ws1.row_dimensions[fila_top].height = 26
@@ -1686,7 +2298,7 @@ def exportar_excel():
 
     # Hoja 2: inventario actual con costos, precios y estado del stock
     ws2 = wb.create_sheet("Inventario"); ws2.sheet_view.showGridLines = False
-    ws2.merge_cells('A1:J1'); hc(ws2, 1, 1, "📦  INVENTARIO COMPLETO", bg=CP, sz=14); ws2.row_dimensions[1].height = 36
+    ws2.merge_cells('A1:J1'); hc(ws2, 1, 1, "Inventario completo", bg=CP, sz=14); ws2.row_dimensions[1].height = 36
     for i, l in enumerate(["ID", "Producto", "Categoría", "Código", "P.Compra $", "P.Compra Bs", "P.Venta $", "P.Venta Bs", "Stock", "Estado"], 1):
         hc(ws2, 2, i, l, bg=CA, sz=10); ws2.row_dimensions[2].height = 26
     prods = db.execute("SELECT * FROM productos ORDER BY categoria,nombre").fetchall()
@@ -1698,7 +2310,7 @@ def exportar_excel():
             hc(ws2, fila, 1, f"  ▶  {cat_actual}", bg="0A2848", sz=10, align='left')
             ws2.row_dimensions[fila].height = 18; fila += 1
         bg = BL if fila % 2 == 0 else GC
-        est = "✅ OK" if p['stock'] > p['stock_minimo'] else ("⚠️ Bajo" if p['stock'] > 0 else "❌ Agotado")
+        est = " OK" if p['stock'] > p['stock_minimo'] else ("Bajo" if p['stock'] > 0 else " Agotado")
         fge = VE if p['stock'] > p['stock_minimo'] else ("E67E22" if p['stock'] > 0 else RO)
         dc(ws2, fila, 1, p['id'], bg=bg); dc(ws2, fila, 2, p['nombre'], bg=bg, align='left', bold=True)
         dc(ws2, fila, 3, p['categoria'], bg=bg)
@@ -1714,9 +2326,9 @@ def exportar_excel():
         ws2.column_dimensions[get_column_letter(col)].width = w
 
     # Ventas: Método + Referencia (lo único por venta) — NO cédula/banco/teléfono,
-    # esos son del vendedor y se configuran una vez en Métodos de Pago.
+    # esos son del vendedor y se configuran una vez en Métodos de pago.
     ws3 = wb.create_sheet("Ventas"); ws3.sheet_view.showGridLines = False
-    ws3.merge_cells('A1:K1'); hc(ws3, 1, 1, "🛒  HISTORIAL DE VENTAS", bg=CP, sz=14); ws3.row_dimensions[1].height = 36
+    ws3.merge_cells('A1:K1'); hc(ws3, 1, 1, "Historial de ventas", bg=CP, sz=14); ws3.row_dimensions[1].height = 36
     for i, l in enumerate(["Venta", "Fecha", "Producto", "Cant.", "Precio $", "Total $", "Total Bs", "Ganancia $",
                            "Método", "Referencia", "Notas"], 1):
         hc(ws3, 2, i, l, bg=CA, sz=10); ws3.row_dimensions[2].height = 26
@@ -1728,10 +2340,11 @@ def exportar_excel():
     qven += " ORDER BY v.venta_grupo_id DESC, v.id ASC"
     ventas = db.execute(qven, pvl).fetchall()
     metodo_de, ref_de = _textos_de_pago(db, fi, ff)
+    mapa_tasas = _mapa_tasas(db)
     ti = tg = tbs_total = 0; fila = 3
     for v in ventas:
         bg = BL if v['venta_grupo_id'] % 2 == 0 else GC
-        tbs = (v['total'] or 0) * (v['tasa_bs'] or tasa or 0)
+        tbs = (v['total'] or 0) * (v['tasa_bs'] or mapa_tasas.get(str(v['fecha'])[:10]) or tasa or 0)
         tbs_total += tbs
         dc(ws3, fila, 1, f"#{v['venta_grupo_id']}", bg=bg, bold=True)
         dc(ws3, fila, 2, v['fecha'][:10], bg=bg)
@@ -1749,7 +2362,7 @@ def exportar_excel():
         ws3.row_dimensions[fila].height = 20; fila += 1
     tr = fila
     ws3.merge_cells(f'A{tr}:E{tr}')
-    hc(ws3, tr, 1, "TOTALES", bg=CP, sz=11, align='right')
+    hc(ws3, tr, 1, "Totales", bg=CP, sz=11, align='right')
     hc(ws3, tr, 6, f"${ti:,.2f}", bg=CP, sz=11)
     hc(ws3, tr, 7, f"Bs {tbs_total:,.0f}" if tbs_total else "—", bg="0A2848", sz=11)
     hc(ws3, tr, 8, f"${tg:,.2f}", bg="1A6B3C", sz=11)
@@ -1759,8 +2372,8 @@ def exportar_excel():
 
     # Hoja 4: totales por día
     ws4 = wb.create_sheet("Por Dia"); ws4.sheet_view.showGridLines = False
-    ws4.merge_cells('A1:F1'); hc(ws4, 1, 1, "📅  VENTAS POR DÍA", bg=CP, sz=14); ws4.row_dimensions[1].height = 36
-    for i, l in enumerate(["Fecha", "Nº Ventas", "Unidades", "Ingresos $", "Ingresos Bs", "Ganancia $"], 1):
+    ws4.merge_cells('A1:G1'); hc(ws4, 1, 1, "Ventas por día", bg=CP, sz=14); ws4.row_dimensions[1].height = 36
+    for i, l in enumerate(["Fecha", "Nº Ventas", "Unidades", "Ingresos $", "Ingresos Bs", "Ganancia $", "Tasa del día"], 1):
         hc(ws4, 2, i, l, bg=CA, sz=10); ws4.row_dimensions[2].height = 26
     for idx, d in enumerate(rep['por_dia'], 1):
         r = 2 + idx; bg = BL if idx % 2 == 0 else GC
@@ -1769,14 +2382,15 @@ def exportar_excel():
         dc(ws4, r, 4, d['t'], bg=bg, fmt='"$"#,##0.00', bold=True)
         dc(ws4, r, 5, f"Bs {ibs:,.0f}" if ibs else "—", bg=bg, fg="E67E22")
         dc(ws4, r, 6, d['g'], bg=bg, fmt='"$"#,##0.00', fg=VE if (d['g'] or 0) >= 0 else RO)
+        dc(ws4, r, 7, f"{d['tasa_dia']:,.2f}" if d['tasa_dia'] else '—', bg=bg, fg='E67E22')
         ws4.row_dimensions[r].height = 20
     if len(rep['por_dia']) > 1:
         chart = BarChart(); chart.type = "col"; chart.title = "Ingresos por Día"
         chart.y_axis.title = "$"; chart.style = 10; chart.width = 22; chart.height = 14
         chart.add_data(Reference(ws4, min_col=4, min_row=3, max_row=2 + len(rep['por_dia'])))
         chart.set_categories(Reference(ws4, min_col=1, min_row=3, max_row=2 + len(rep['por_dia'])))
-        ws4.add_chart(chart, "H3")
-    for col, w in zip(range(1, 7), [14, 12, 12, 14, 16, 14]):
+        ws4.add_chart(chart, "I3")
+    for col, w in zip(range(1, 8), [14, 12, 12, 14, 16, 14, 14]):
         ws4.column_dimensions[get_column_letter(col)].width = w
 
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
@@ -1817,7 +2431,7 @@ def exportar_pdf():
     elementos = []
     elementos.append(Paragraph(NOMBRE_TIENDA, titulo_style))
     periodo = f"{fi} al {ff}" if fi else f"Reporte completo — {date.today().strftime('%d/%m/%Y')}"
-    tasa_txt = f" &nbsp;|&nbsp; Tasa: 1 USD = {tasa:,.2f} Bs" if tasa else ""
+    tasa_txt = " &nbsp;|&nbsp; " + _texto_tasa(rep, fi, ff, tasa)
     elementos.append(Paragraph(f"Reporte Ejecutivo &nbsp;·&nbsp; Período: {periodo}{tasa_txt}", sub_style))
 
     # Tabla de indicadores principales
@@ -1836,7 +2450,7 @@ def exportar_pdf():
     ]))
     elementos.append(t)
 
-    elementos.append(Paragraph("Ventas por Método de Pago", seccion_style))
+    elementos.append(Paragraph("Ventas por Método de pago", seccion_style))
     # Tabla de ventas por método de pago
     mp_data = [['Método', 'Nº Ventas', 'Total $', 'Total Bs']]
     for m in rep['metodos']:
@@ -1856,7 +2470,7 @@ def exportar_pdf():
     ]))
     elementos.append(tm)
 
-    elementos.append(Paragraph("Top 10 Productos Más Vendidos", seccion_style))
+    elementos.append(Paragraph("Los 10 productos más vendidos", seccion_style))
     # Tabla del top 10 de productos
     tp_data = [['#', 'Producto', 'Categoría', 'Cant.', 'Ingresos $', 'Ganancia $']]
     for i, row in enumerate(rep['top'], 1):
@@ -1876,7 +2490,7 @@ def exportar_pdf():
     ]))
     elementos.append(ttp)
 
-    elementos.append(Paragraph("Ventas por Día", seccion_style))
+    elementos.append(Paragraph("Ventas por día", seccion_style))
     pd_data = [['Fecha', 'Nº Ventas', 'Unidades', 'Ingresos $', 'Ganancia $']]
     for d in rep['por_dia']:
         pd_data.append([d['d'], str(d['n']), str(d['u']), f"${d['t']:,.2f}", f"${d['g']:,.2f}"])
@@ -1894,7 +2508,7 @@ def exportar_pdf():
 
     elementos.append(Paragraph(
         "Este PDF es un resumen ejecutivo para lectura e impresión rápida. "
-        "Para el detalle línea por línea de cada venta e inventario completo, usa el reporte en Excel.",
+        "Para consultar el detalle de cada venta y el inventario completo, utilice el reporte en Excel.",
         nota_style))
 
     doc.build(elementos)
@@ -1962,11 +2576,15 @@ if __name__ == '__main__':
     except pymysql.err.OperationalError as e:
         print("\n   ERROR: no se pudo conectar a MySQL.")
         print(f"   Detalle: {e}")
-        print("   Revisa que MySQL esté encendido y que los datos de config.py (usuario, clave, base) sean correctos.\n")
+        print("   Revise que MySQL esté encendido y que los datos de config.py (usuario, clave, base) sean correctos.\n")
         raise SystemExit(1)
     except Exception as e:
         print(f"\n   ERROR al preparar la base de datos: {e}\n")
         raise SystemExit(1)
+    puerto = int(os.environ.get('PORT') or 5000)
+    if EN_NUBE:   # en Railway: HTTP simple (Railway pone el HTTPS) en el puerto que asigna la plataforma
+        app.run(debug=False, port=puerto, host='0.0.0.0')
+        raise SystemExit(0)
     # Dirección para entrar desde el celular
     ip_local = obtener_ip_local()
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -1974,9 +2592,9 @@ if __name__ == '__main__':
     cert = os.path.join(base_dir, 'cert.pem')
     key = os.path.join(base_dir, 'key.pem')
 
-    # Si no hay certificado, lo crea solo (para la camara del celular)
+    # Si no hay certificado, lo crea solo (para la cámara del celular)
     if not (os.path.isfile(cert) and os.path.isfile(key)):
-        print("\n   Generando certificado HTTPS automaticamente...")
+        print("\n   Generando certificado HTTPS automáticamente...")
         _generar_certificado_https(cert, key)
 
     usar_https = os.path.isfile(cert) and os.path.isfile(key)
@@ -1997,14 +2615,12 @@ if __name__ == '__main__':
     print(f"   En esta PC:                    {proto}://localhost:5000")
     print(f"   Desde el celular (misma WiFi):  {proto}://{ip_local}:5000")
     if usar_https:
-        print("   HTTPS activo - camara del celular lista")
+        print("   HTTPS activo: cámara del celular lista")
         print("   (En el celular: Avanzado > Continuar / Aceptar)")
     else:
-        print("   Sin HTTPS (camara del celular no disponible)")
+        print("   Sin HTTPS (cámara del celular no disponible)")
     print("=" * 56)
-    print("   Primera vez: se te pedira crear la contraseña de admin")
+    print("   Primera vez: el sistema pedirá crear la contraseña de administrador")
     print("=" * 56 + "\n")
     # Escucha en toda la red local (0.0.0.0) para poder entrar desde otros equipos
-    port = int(os.environ.get("PORT", 5000))
-    print(f"\n   {NOMBRE_TIENDA} corriendo en el puerto {port}\n")
-    app.run(debug=False, port=port, host='0.0.0.0')
+    app.run(debug=False, port=5000, host='0.0.0.0', ssl_context=ssl_ctx)
