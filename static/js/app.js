@@ -3,7 +3,7 @@
 // Imagen por defecto (SVG incrustado, funciona sin internet)
 const IMG_PLACEHOLDER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" rx="10" fill="#1a1d30"/>' +
-  '<text x="50%" y="62%" font-size="34" text-anchor="middle">📦</text></svg>');
+  '</svg>');
 
 // Escapa texto para insertarlo de forma segura en HTML y atributos (evita que comillas o < > rompan la página)
 function esc(valor) {
@@ -37,7 +37,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   iniciarReloj();
   await checkAuthStatus();
   cargarTasa();
-  cargarProductosVenta();
+  cargarProductosVenta().then(intentarRestaurarCarrito, intentarRestaurarCarrito);
   cargarMetodosPagoPOS();
   cargarCategorias();
   setupNav();
@@ -45,11 +45,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   setupPosBarcodeListener();
   setupCodigoProductoEnter();
   setupValidacionNumeros();
+  document.getElementById('pos-notas').addEventListener('input', guardarCarritoLocal);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarMenu(); });
   cargarPausadas();
+  setInterval(() => { refrescarBadgeSolicitudes(); refrescarBadgeCambios(); }, 60000);   // avisa al administrador de solicitudes y cambios nuevos
   document.getElementById('pausa-nombre').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); confirmarPausar(); } });
 
   const hoy = _fechaLocal();
   document.getElementById('v-fecha-fin').value = hoy;
+  document.getElementById('v-fecha-ini').value = hoy.slice(0, 8) + '01';   // el historial inicia en el primer día del mes en curso
   const ini = new Date(); ini.setDate(1);
   document.getElementById('r-fecha-ini').value = _fechaLocal(ini);
   document.getElementById('r-fecha-fin').value = hoy;
@@ -112,7 +116,12 @@ async function checkAuthStatus() {
 }
 // Muestra u oculta las secciones de administrador según la sesión
 function actualizarUIAuth() {
-  document.querySelectorAll('.nav-lock').forEach(el => { el.style.display = isAdmin ? 'none' : 'inline-block'; });
+  // Todo lo de administrador (menús y secciones) solo se ve con la sesión de administrador
+  document.body.classList.toggle('es-admin', isAdmin);
+  if (!isAdmin) {
+    const activa = document.querySelector('.nav-item.active');
+    if (activa && activa.classList.contains('nav-admin')) activarPagina('facturacion');
+  }
   document.getElementById('topbar-search-box').style.display = isAdmin ? 'flex' : 'none';
   document.getElementById('notif-badge').style.display = isAdmin ? 'flex' : 'none';
 
@@ -126,7 +135,7 @@ function actualizarUIAuth() {
   } else {
     box.innerHTML = `<button class="btn-admin-login" onclick="abrirConfigurarPasswordInicial()"><i class="fas fa-shield-halved"></i> Configurar Administrador</button>`;
   }
-  if (isAdmin) cargarDashboard();
+  if (isAdmin) { cargarDashboard(); refrescarBadgeSolicitudes(); refrescarBadgeCambios(); }
 }
 // Abre la ventana de inicio de sesión
 function abrirLogin() {
@@ -149,7 +158,7 @@ async function intentarLogin() {
   isAdmin = true;
   actualizarUIAuth();
   cerrarModal('modal-login');
-  notificar('Bienvenido, Administrador ✓', 'success');
+  notificar('Bienvenido, Administrador', 'success');
   if (pendingPage) { activarPagina(pendingPage); pendingPage = null; }
 }
 // Abre la ventana para crear la contraseña la primera vez
@@ -173,7 +182,7 @@ async function guardarPasswordInicial() {
   isAdmin = true; passwordConfigurada = true;
   actualizarUIAuth();
   cerrarModal('modal-configurar-password');
-  notificar('Contraseña configurada ✓ Bienvenido, Administrador', 'success');
+  notificar('Contraseña configurada. Bienvenido, Administrador.', 'success');
   if (pendingPage) { activarPagina(pendingPage); pendingPage = null; }
 }
 // Cierra la sesión de administrador
@@ -203,14 +212,14 @@ async function guardarNuevaPassword() {
     document.getElementById('cp-error').style.display = 'block'; return;
   }
   cerrarModal('modal-cambiar-password');
-  notificar('Contraseña actualizada ✓', 'success');
+  notificar('Contraseña actualizada', 'success');
 }
 // fetch que, si la sesión expiró, pide iniciar sesión de nuevo
 async function fetchAdmin(url, opts={}) {
   const res = await fetch(url, opts);
   if (res.status === 401) {
     isAdmin = false; actualizarUIAuth();
-    notificar('Tu sesión expiró, inicia sesión de nuevo', 'warning');
+    notificar('Su sesión expiró. Inicie sesión nuevamente.', 'warning');
     pendingPage = null;
     abrirLogin();
     throw new Error('No autorizado');
@@ -258,7 +267,7 @@ function abrirTasaManual() {
 // Guarda la tasa escrita a mano en el servidor
 async function guardarTasaManual() {
   const tasa = parseFloat(document.getElementById('tasa-manual-input').value);
-  if (!tasa || tasa <= 0) { notificar('Tasa inválida', 'warning'); return; }
+  if (!tasa || tasa <= 0) { notificar('La tasa ingresada no es válida', 'warning'); return; }
   await fetch('/api/tasa-dolar', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({tasa})});
   mostrarTasa(tasa, 'Manual');
   cerrarModal('modal-tasa');
@@ -283,18 +292,23 @@ function setupNav() {
 }
 // Muestra la sección elegida y carga sus datos
 function activarPagina(page) {
+  cerrarMenu();
   document.querySelectorAll('.nav-item').forEach(n => n.classList.remove('active'));
   const navEl = document.querySelector(`.nav-item[data-page="${page}"]`);
   if (navEl) navEl.classList.add('active');
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById(`page-${page}`).classList.add('active');
-  const titles = {facturacion:'Facturación', dashboard:'Dashboard', inventario:'Inventario', ventas:'Historial de Ventas', 'metodos-pago':'Métodos de Pago', proveedores:'Proveedores', reportes:'Exportar Reportes'};
+  const titles = {facturacion:'Facturación', dashboard:'Dashboard', inventario:'Inventario', ventas:'Historial de ventas', 'metodos-pago':'Métodos de pago', proveedores:'Proveedores', reportes:'Exportar reportes', facturas:'Facturas', solicitudes:'Solicitudes', cambios:'Registro de cambios'};
   document.getElementById('topbar-title').textContent = titles[page] || page;
   if (page === 'inventario') { cargarInventario(); cargarRevision(true); }
-  if (page === 'ventas') cargarVentas();
+  if (page === 'ventas') { cargarVentas(); cargarRegistros(); }
   if (page === 'dashboard') cargarDashboard();
   if (page === 'metodos-pago') cargarMetodosPagoAdmin();
   if (page === 'proveedores') cargarProveedores();
+  if (page === 'facturas') cargarFacturas();
+  if (page === 'solicitudes') cargarSolicitudes();
+  if (page === 'cambios') cargarCambios();
+  if (page === 'reportes') cargarTasasDia();
   if (page === 'facturacion') { cargarProductosVenta(); cargarMetodosPagoPOS(); cargarPausadas(); enfocarBarcode(); }
 }
 
@@ -320,11 +334,15 @@ function actualizarTodo() {
   const page = document.querySelector('.nav-item.active')?.dataset.page || 'facturacion';
   if (page === 'inventario') { cargarInventario(); cargarRevision(true); }
   else if (page === 'dashboard') cargarDashboard();
-  else if (page === 'ventas') cargarVentas();
+  else if (page === 'ventas') { cargarVentas(); cargarRegistros(); }
   else if (page === 'facturacion') { cargarProductosVenta(); cargarMetodosPagoPOS(); cargarPausadas(); }
   else if (page === 'metodos-pago') cargarMetodosPagoAdmin();
   else if (page === 'proveedores') cargarProveedores();
-  notificar('Actualizado ✓', 'success');
+  else if (page === 'facturas') cargarFacturas();
+  else if (page === 'solicitudes') cargarSolicitudes();
+  else if (page === 'cambios') cargarCambios();
+  else if (page === 'reportes') cargarTasasDia();
+  notificar('Actualizado', 'success');
 }
 // Suma kilos y gramos en un solo valor de stock
 function syncStockDesdeKgG() {
@@ -353,7 +371,15 @@ function actualizarCamposStock() {
 // Atajo para ir a Facturación
 function irAFacturacion() { activarPagina('facturacion'); }
 // Abre o cierra el menú lateral (celular)
-function toggleSidebar() { document.getElementById('sidebar').classList.toggle('open'); }
+function toggleSidebar() {
+  const abierto = document.getElementById('sidebar').classList.toggle('open');
+  document.getElementById('sidebar-overlay').classList.toggle('visible', abierto);
+}
+// Oculta el menú (al elegir una sección, al tocar fuera o al presionar Escape)
+function cerrarMenu() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebar-overlay').classList.remove('visible');
+}
 // Búsqueda global: filtra el inventario desde la barra superior
 function setupGlobalSearch() {
   document.getElementById('global-search').addEventListener('input', e => {
@@ -380,12 +406,12 @@ async function cargarDashboard() {
 function renderDashboard(d) {
   const margen = d.ventas_mes.total > 0 ? ((d.ventas_mes.ganancia/d.ventas_mes.total)*100).toFixed(1) : 0;
   const kpis = [
-    {icon:'📦',label:'Productos',value:d.total_productos,bs:null,sub:'en inventario',accent:'#6c63ff',ibg:'rgba(108,99,255,0.15)'},
-    {icon:'💰',label:'Valor Inventario',value:`$${fmt(d.valor_inventario)}`,bs:d.valor_inventario,sub:'costo total',accent:'#00d4aa',ibg:'rgba(0,212,170,0.15)'},
-    {icon:'🛒',label:'Ventas Hoy',value:d.ventas_hoy.cantidad,bs:null,sub:`$${fmt(d.ventas_hoy.total)} ingresos`,accent:'#e94560',ibg:'rgba(233,69,96,0.15)'},
-    {icon:'📈',label:'Ingresos Mes',value:`$${fmt(d.ventas_mes.total)}`,bs:d.ventas_mes.total,sub:`${d.ventas_mes.cantidad} ventas`,accent:'#f39c12',ibg:'rgba(243,156,18,0.15)'},
-    {icon:'💵',label:'Ganancia Mes',value:`$${fmt(d.ventas_mes.ganancia)}`,bs:d.ventas_mes.ganancia,sub:`Margen: ${margen}%`,accent:'#2ecc71',ibg:'rgba(46,204,113,0.15)'},
-    {icon:'⚠️',label:'Stock Bajo',value:d.stock_bajo,bs:null,sub:'por reabastecer',accent:'#e74c3c',ibg:'rgba(231,76,60,0.1)'},
+    {icon:'<i class="fas fa-box"></i>',label:'Productos',value:d.total_productos,bs:null,sub:'en inventario',accent:'#6c63ff',ibg:'rgba(108,99,255,0.15)'},
+    {icon:'<i class="fas fa-sack-dollar"></i>',label:'Valor del inventario',value:`$${fmt(d.valor_inventario)}`,bs:d.valor_inventario,sub:'costo total',accent:'#00d4aa',ibg:'rgba(0,212,170,0.15)'},
+    {icon:'<i class="fas fa-cart-shopping"></i>',label:'Ventas de hoy',value:d.ventas_hoy.cantidad,bs:null,sub:`$${fmt(d.ventas_hoy.total)} ingresos`,accent:'#e94560',ibg:'rgba(233,69,96,0.15)'},
+    {icon:'<i class="fas fa-chart-line"></i>',label:'Ingresos del mes',value:`$${fmt(d.ventas_mes.total)}`,bs:d.ventas_mes.total,sub:`${d.ventas_mes.cantidad} ventas`,accent:'#f39c12',ibg:'rgba(243,156,18,0.15)'},
+    {icon:'<i class="fas fa-money-bill-wave"></i>',label:'Ganancia del mes',value:`$${fmt(d.ventas_mes.ganancia)}`,bs:d.ventas_mes.ganancia,sub:`Margen: ${margen}%`,accent:'#2ecc71',ibg:'rgba(46,204,113,0.15)'},
+    {icon:'',label:'Stock bajo',value:d.stock_bajo,bs:null,sub:'por reabastecer',accent:'#e74c3c',ibg:'rgba(231,76,60,0.1)'},
   ];
   const kpiHtml = kpis.map(k => `
     <div class="kpi-card" style="--card-accent:${k.accent}">
@@ -430,7 +456,7 @@ function renderDashboard(d) {
     </div>
     <div class="dash-grid-2" style="margin-top:14px">
       <div class="card"><div class="card-title"><i class="fas fa-layer-group"></i> Stock por Categoría</div>${catHtml||'<div class="empty-state"><i class="fas fa-box"></i><p>Sin productos</p></div>'}</div>
-      <div class="card"><div class="card-title"><i class="fas fa-credit-card"></i> Métodos de Pago — Este Mes</div>${metodosHtml}</div>
+      <div class="card"><div class="card-title"><i class="fas fa-credit-card"></i> Métodos de pago — Este Mes</div>${metodosHtml}</div>
     </div>`;
 }
 
@@ -458,10 +484,10 @@ function renderProductos(productos) {
     return;
   }
   grid.innerHTML = productos.map(p => {
-    let sc = 'stock-ok', sl = '✅ En stock';
-    if (p.stock <= 0) { sc = 'stock-out'; sl = '❌ Agotado'; }
-    else if (p.stock <= p.stock_minimo) { sc = 'stock-low'; sl = '⚠️ Bajo'; }
-    else if (p.stock_maximo > 0 && p.stock >= p.stock_maximo) { sc = 'stock-high'; sl = '📈 Exceso'; }
+    let sc = 'stock-ok', sl = ' En stock';
+    if (p.stock <= 0) { sc = 'stock-out'; sl = ' Agotado'; }
+    else if (p.stock <= p.stock_minimo) { sc = 'stock-low'; sl = 'Bajo'; }
+    else if (p.stock_maximo > 0 && p.stock >= p.stock_maximo) { sc = 'stock-high'; sl = 'Exceso'; }
     const mg = p.precio_compra>0?((p.precio_venta-p.precio_compra)/p.precio_compra*100).toFixed(0):0;
     const pvb = tasaActual?`<div class="precio-bs">Bs ${fmtBs(p.precio_venta*tasaActual)}</div>`:'';
     const cod = p.codigo_barras?`<div class="codigo-barras-tag"><i class="fas fa-barcode"></i> ${esc(p.codigo_barras)}</div>`:'';
@@ -500,6 +526,7 @@ async function cargarCategorias() {
 // ── MODAL PRODUCTO ─────────────────────────────────
 function abrirModalProducto(codigoPrellenado) {
   editandoId = null;
+  document.getElementById('grupo-auditoria-prod').style.display = 'none';
   ['prod-id','prod-nombre','prod-categoria','prod-codigo-barras','prod-precio-compra','prod-precio-venta','prod-stock','prod-descripcion'].forEach(id => {
     const el = document.getElementById(id); if (el) el.value = '';
   });
@@ -518,7 +545,7 @@ function abrirModalProducto(codigoPrellenado) {
   _mostrarBtnBorrarFoto(false);
   document.getElementById('hint-compra').textContent = '';
   document.getElementById('hint-venta').textContent = '';
-  document.getElementById('modal-prod-titulo').textContent = 'Nuevo Producto';
+  document.getElementById('modal-prod-titulo').textContent = 'Nuevo producto';
   if (codigoPrellenado) document.getElementById('prod-codigo-barras').value = codigoPrellenado;
   abrirModal('modal-producto');
 }
@@ -526,6 +553,13 @@ function abrirModalProducto(codigoPrellenado) {
 function editarProducto(id) {
   const p = productosCache.find(x => x.id === id); if (!p) return;
   editandoId = id;
+  // Al editar se pide quién cambia y, si cambia stock o precios, por qué
+  document.getElementById('grupo-auditoria-prod').style.display = 'block';
+  document.getElementById('prod-modificado-por').value = '';
+  document.getElementById('prod-observacion').value = '';
+  document.getElementById('prod-obs-req').textContent = '(obligatoria si cambias el stock o los precios)';
+  document.getElementById('prod-historial').innerHTML = '';
+  cargarHistorialProducto(id);
   document.getElementById('prod-id').value = id;
   document.getElementById('prod-nombre').value = p.nombre;
   document.getElementById('prod-categoria').value = p.categoria;
@@ -542,7 +576,7 @@ function editarProducto(id) {
   document.getElementById('prod-descripcion').value = p.descripcion || '';
   document.getElementById('prod-img-url').value = p.imagen_url || '';
   document.getElementById('prod-img-preview').src = p.imagen_url || IMG_PLACEHOLDER;
-  document.getElementById('upload-label-txt').textContent = p.imagen_url ? '✓ Cambiar foto' : 'Subir foto desde mi PC';
+  document.getElementById('upload-label-txt').textContent = p.imagen_url ? ' Cambiar foto' : 'Subir foto desde mi PC';
   document.getElementById('modal-prod-titulo').textContent = 'Editar Producto';
   actualizarHintsBs();
   abrirModal('modal-producto');
@@ -579,11 +613,11 @@ function _problemasProducto(f) {
   if (pv !== null) {
     if (pv < 0) p.push('el precio de venta no puede ser negativo');
     else if (pv === 0) p.push('el precio de venta debe ser mayor que $0');
-    else if (pv > 1000000) p.push('el precio de venta es demasiado alto; revisa si escribiste un dígito de más');
+    else if (pv > 1000000) p.push('el precio de venta es demasiado alto; revise si escribió un dígito de más');
   }
   if (pc !== null) {
     if (pc < 0) p.push('el precio de compra no puede ser negativo');
-    else if (pc > 1000000) p.push('el precio de compra es demasiado alto; revisa si escribiste un dígito de más');
+    else if (pc > 1000000) p.push('el precio de compra es demasiado alto; revise si escribió un dígito de más');
   }
   if (st !== null) {
     if (st < 0) p.push('el stock no puede ser negativo');
@@ -625,6 +659,15 @@ async function guardarProducto() {
       return;
     }
   }
+  let quien = '', obs = '';
+  if (editandoId) {
+    quien = val('prod-modificado-por').trim(); obs = val('prod-observacion').trim();
+    const o = original;
+    const cambiaSensible = o && (Math.abs((parseFloat(crudo.stock) || 0) - o.stock) > 1e-9 ||
+      Math.abs((parseFloat(crudo.precio_venta) || 0) - o.precio_venta) > 1e-9 || Math.abs((parseFloat(crudo.precio_compra) || 0) - o.precio_compra) > 1e-9);
+    if (cambiaSensible && quien.length < 2) { notificar('Escriba su nombre en "Modificado por"', 'warning'); return; }
+    if (cambiaSensible && obs.length < 5) { notificar('Se modificó el stock o los precios: escriba la observación (motivo del cambio)', 'warning'); return; }
+  }
   const data = {
     nombre, categoria: val('prod-categoria') || 'General',
     codigo_barras: crudo.codigo_barras.trim(),
@@ -638,6 +681,7 @@ async function guardarProducto() {
     stock_maximo: parseInt(crudo.stock_maximo) || 0,
     descripcion: val('prod-descripcion'),
     imagen_url: val('prod-img-url').trim(),
+    modificado_por: quien, observacion: obs,
   };
   try {
     const url = editandoId ? `/api/productos/${editandoId}` : '/api/productos';
@@ -645,14 +689,14 @@ async function guardarProducto() {
     const res = await fetchAdmin(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
     const d = await res.json();
     if (!res.ok) {
-      if (d.errores && d.errores.length) _avisarProblemas(d.errores);   // el servidor también revisa los datos
-      else notificar(d.error || 'Error al guardar', 'error');
+      if (d.errores && d.errores.length) _avisarProblemas(d.errores);   // el servidor también revise los datos
+      else notificar(d.error || 'No se pudo guardar', 'error');
       return;
     }
-    notificar(editandoId ? 'Producto actualizado ✓' : 'Producto agregado ✓', 'success');
+    notificar(editandoId ? (d.registrado ? 'Producto actualizado. El cambio quedó en el Registro de cambios para su revisión.' : 'Producto actualizado.') : 'Producto agregado.', 'success');
     (d.advertencias || []).forEach(a => notificar('Atención: ' + a, 'warning'));
     cerrarModal('modal-producto');
-    cargarInventario(); cargarCategorias(); cargarDashboard(); cargarProductosVenta(); cargarRevision(false);
+    cargarInventario(); cargarCategorias(); cargarDashboard(); cargarProductosVenta(); cargarRevision(false); refrescarBadgeCambios();
   } catch(e) { notificar('Error de conexión al guardar el producto', 'error'); }
 }
 // ── REVISIÓN DE PRODUCTOS MAL ELABORADOS ───────────────────
@@ -670,7 +714,7 @@ async function cargarRevision(avisar) {
   if (b) { b.textContent = _revision.total; b.style.display = _revision.total ? 'inline-block' : 'none'; }
   if (avisar && _revision.total && !_revisionAvisada) {
     _revisionAvisada = true;
-    notificar(`Hay ${_revision.total} producto(s) con datos mal elaborados. Pulsa "Revisar datos" para verlos.`, 'warning');
+    notificar(`Hay ${_revision.total} producto(s) con datos incorrectos. Presione "Revisar datos" para consultarlos.`, 'warning');
   }
 }
 // Abre la ventana con la lista de productos a corregir
@@ -700,15 +744,15 @@ function eliminarProducto(id, nombre) {
       if (!res.ok) { notificar(d.error || 'No se pudo eliminar', 'error'); return; }
       notificar(`"${nombre}" eliminado`, 'warning');
       cargarInventario(); cargarDashboard(); cargarProductosVenta();
-    } catch(e) { notificar('Error al eliminar', 'error'); }
+    } catch(e) { notificar('No se pudo eliminar', 'error'); }
   });
 }
 
 // ── BUSCAR INFO POR CÓDIGO ──────────────────────────
 async function buscarInfoPorCodigo() {
   const codigo = document.getElementById('prod-codigo-barras')?.value.trim();
-  if (!codigo) { notificar('Escanea o escribe un código primero', 'warning'); return; }
-  if (!isAdmin) { notificar('Inicia sesión de administrador para buscar info', 'warning'); return; }
+  if (!codigo) { notificar('Escanee o escriba un código primero', 'warning'); return; }
+  if (!isAdmin) { notificar('Inicie sesión como administrador para buscar la información del producto', 'warning'); return; }
   const btn = document.getElementById('btn-buscar-info-codigo');
   const origHtml = btn ? btn.innerHTML : '';
   if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Buscando...'; }
@@ -727,13 +771,13 @@ async function buscarInfoPorCodigo() {
         else if (nomEl.value.trim().length < 3) nomEl.value = d.nombre;
         else nomEl.value = d.nombre; // el usuario pidió que funcione: aplicar nombre encontrado
       }
-      notificar(`Encontrado: ${d.nombre}`, 'success');
+      notificar(`Producto encontrado: ${d.nombre}`, 'success');
     } else {
       notificar(d.mensaje || 'No se encontró info para ese código. Complétalo a mano.', 'warning');
     }
   } catch (e) {
     console.error(e);
-    notificar('Error de red al buscar el código. Revisa internet.', 'error');
+    notificar('No se pudo consultar el código. Verifique la conexión a internet.', 'error');
   } finally {
     if (btn) { btn.disabled = false; btn.innerHTML = origHtml || '<i class="fas fa-magnifying-glass"></i> Buscar info'; }
   }
@@ -742,12 +786,12 @@ async function buscarInfoPorCodigo() {
 // ── IMAGEN ───────────────────────────────────────────
 function cargarImagenLocal(event) {
   const file = event.target.files[0]; if (!file) return;
-  if (file.size > 5*1024*1024) { notificar('Máximo 5MB', 'warning'); return; }
+  if (file.size > 5*1024*1024) { notificar('El tamaño máximo es de 5 MB', 'warning'); return; }
   const reader = new FileReader();
   reader.onload = async e => {
     const b64 = e.target.result;
     document.getElementById('prod-img-preview').src = b64;
-    document.getElementById('upload-label-txt').textContent = '✓ ' + file.name;
+    document.getElementById('upload-label-txt').textContent = ' ' + file.name;
     try {
       const nombre = document.getElementById('prod-nombre').value.trim() || 'producto';
       const res = await fetchAdmin('/api/subir-imagen', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({imagen_b64:b64, nombre})});
@@ -755,7 +799,7 @@ function cargarImagenLocal(event) {
       if (!res.ok || !d.url) throw new Error(d.error || 'No se pudo subir la foto');
       document.getElementById('prod-img-url').value = d.url;
       _mostrarBtnBorrarFoto(true);
-      notificar('Foto cargada ✓', 'success');
+      notificar('Foto cargada', 'success');
     } catch (err) {
       // Si no se pudo subir, no se guarda la imagen (evita llenar la base de datos con datos de la foto)
       document.getElementById('prod-img-preview').src = IMG_PLACEHOLDER;
@@ -786,7 +830,7 @@ async function abrirCamaraFotoProducto() {
     await video.play();
   } catch (e) {
     console.error(e);
-    notificar('No se pudo abrir la cámara. Revisa los permisos del navegador.', 'error');
+    notificar('No se pudo abrir la cámara. Revise los permisos del navegador.', 'error');
     cerrarCamaraFotoProducto();
   }
 }
@@ -807,7 +851,7 @@ async function capturarFotoProducto() {
   const video = document.getElementById('foto-prod-video');
   const canvas = document.getElementById('foto-prod-canvas');
   if (!video || !canvas || !video.videoWidth) {
-    notificar('Espera a que la cámara cargue', 'warning');
+    notificar('Espere a que la cámara termine de cargar', 'warning');
     return;
   }
   canvas.width = video.videoWidth;
@@ -817,7 +861,7 @@ async function capturarFotoProducto() {
   const b64 = canvas.toDataURL('image/jpeg', 0.85);
   document.getElementById('prod-img-preview').src = b64;
   const up = document.getElementById('upload-label-txt');
-  if (up) up.textContent = '✓ Foto de cámara';
+  if (up) up.textContent = ' Foto de cámara';
   try {
     const nombre = document.getElementById('prod-nombre').value.trim() || 'producto';
     const res = await fetchAdmin('/api/subir-imagen', {
@@ -829,7 +873,7 @@ async function capturarFotoProducto() {
     if (!res.ok || !d.url) throw new Error(d.error || 'No se pudo subir la foto');
     document.getElementById('prod-img-url').value = d.url;
     _mostrarBtnBorrarFoto(true);
-    notificar('Foto capturada ✓', 'success');
+    notificar('Foto capturada', 'success');
   } catch (e) {
     // Si no se pudo subir, no se guarda la imagen (evita llenar la base de datos con datos de la foto)
     document.getElementById('prod-img-preview').src = IMG_PLACEHOLDER;
@@ -873,7 +917,7 @@ function renderMetodoPagoBotones() {
   const cont = document.getElementById('pos-metodo-botones');
   if (!cont) return;
   if (!metodosPagoCache.length) {
-    cont.innerHTML = `<span style="color:var(--tm);font-size:12px">Sin métodos de pago activos. Un administrador debe crear uno en "Métodos de Pago".</span>`;
+    cont.innerHTML = `<span style="color:var(--tm);font-size:12px">Sin métodos de pago activos. Un administrador debe crear uno en "Métodos de pago".</span>`;
     return;
   }
   cont.innerHTML = metodosPagoCache.map(m => `<button type="button" class="metodo-pago-btn ${metodoPagoSeleccionado===m.id?'selected':''}" onclick="seleccionarMetodoPago(${m.id})">${esc(m.nombre)}</button>`).join('');
@@ -943,7 +987,7 @@ function _montoEnUSD(monto, moneda) {
   if (!monto) return 0;
   if ((moneda || 'USD').toUpperCase() === 'BS' || (moneda || '').toUpperCase() === 'VES') {
     if (!tasaActual || tasaActual <= 0) {
-      notificar('Define la tasa del dólar para cobrar en bolívares', 'warning');
+      notificar('Defina la tasa del dólar para cobrar en bolívares', 'warning');
       return null;
     }
     return Math.round((monto / tasaActual) * 100) / 100;
@@ -1014,8 +1058,8 @@ function renderMetodoPagoExtra() {
   if (tipo === 'movil') {
     const tieneD = metodo.datos_cedula || metodo.datos_banco || metodo.datos_telefono;
     const infoDatos = tieneD
-      ? `<i class="fas fa-circle-info"></i><span>Dale al cliente: ${metodo.datos_cedula?`<strong>Cédula:</strong> ${esc(metodo.datos_cedula)} `:''}${metodo.datos_banco?`<strong>Banco:</strong> ${esc(metodo.datos_banco)} `:''}${metodo.datos_telefono?`<strong>Tel:</strong> ${esc(metodo.datos_telefono)}`:''}</span>`
-      : `<i class="fas fa-circle-info"></i><span class="metodo-info-faltan">Configura tus datos en Administración → Métodos de Pago</span>`;
+      ? `<i class="fas fa-circle-info"></i><span>Datos para el pago móvil: ${metodo.datos_cedula?`<strong>Cédula:</strong> ${esc(metodo.datos_cedula)} `:''}${metodo.datos_banco?`<strong>Banco:</strong> ${esc(metodo.datos_banco)} `:''}${metodo.datos_telefono?`<strong>Teléfono:</strong> ${esc(metodo.datos_telefono)}`:''}</span>`
+      : `<i class="fas fa-circle-info"></i><span class="metodo-info-faltan">Datos del pago móvil sin configurar. Complételos en Administración > Métodos de pago.</span>`;
     extra = `<div class="metodo-info-box">${infoDatos}</div>
       <div class="form-group"><label>Referencia del cliente *</label>
         <input type="text" id="pos-pago-referencia" placeholder="Número de referencia" inputmode="numeric" autocomplete="off"></div>`;
@@ -1069,7 +1113,7 @@ function seleccionarMonedaPago(moneda) {
     } else if (moneda === 'USD' && tasaActual) {
       hint.textContent = `Equivale a ≈ Bs ${fmtBs(_restantePagar() * tasaActual)}`;
     } else {
-      hint.textContent = moneda === 'BS' ? 'Define la tasa del dólar para usar bolívares' : '';
+      hint.textContent = moneda === 'BS' ? 'Defina la tasa del dólar para usar bolívares' : '';
     }
   }
 }
@@ -1103,7 +1147,7 @@ function calcularVuelto() {
   let totalEnMoneda = totalUSD;
   if (moneda === 'BS' || moneda === 'VES') {
     if (!tasaActual || tasaActual <= 0) {
-      resEl.innerHTML = '<span style="color:var(--orange)">Define la tasa del dólar para calcular en Bs</span>';
+      resEl.innerHTML = '<span style="color:var(--orange)">Defina la tasa del dólar para calcular en bolívares</span>';
       return;
     }
     totalEnMoneda = Math.round(totalUSD * tasaActual * 100) / 100;
@@ -1152,13 +1196,13 @@ function _leerPagoFormulario() {
     montoIngresado = Number(crudoMonto);
     if (!isFinite(montoIngresado)) { notificar('El monto no es un número válido', 'warning'); return null; }
     if (montoIngresado <= 0) { notificar('El monto debe ser mayor que 0', 'warning'); return null; }
-    if (montoIngresado > 1000000000) { notificar('El monto es demasiado grande: revisa el número', 'warning'); return null; }
+    if (montoIngresado > 1000000000) { notificar('El monto es demasiado grande: revise el número', 'warning'); return null; }
   }
   if (tipo === 'movil' && !ref) { notificar('Falta la referencia del cliente', 'warning'); return null; }
   if ((tipo === 'punto' || tipo === 'biopago') && !ref) { notificar('Falta la referencia / aprobación', 'warning'); return null; }
-  if (!montoIngresado || montoIngresado <= 0) { notificar('Indica cuánto pagó el cliente', 'warning'); return null; }
+  if (!montoIngresado || montoIngresado <= 0) { notificar('Indique cuánto pagó el cliente', 'warning'); return null; }
   if (moneda === 'BS' && (!tasaActual || tasaActual <= 0)) {
-    notificar('Pon la tasa del dólar para cobrar en bolívares', 'warning'); return null;
+    notificar('Defina la tasa del dólar para cobrar en bolívares', 'warning'); return null;
   }
   const monto_usd = _montoEnUSD(montoIngresado, moneda);
   if (monto_usd == null) return null;
@@ -1228,7 +1272,7 @@ function renderPagosLista() {
     res.style.display = 'block';
     res.innerHTML = falta > 0.009
       ? `Pagado: <strong>$${fmt(suma)}</strong> · Falta: <strong style="color:var(--orange)">$${fmt(falta)}</strong>`
-      : `Pagado: <strong style="color:var(--green)">$${fmt(suma)}</strong> · Completo ✓`;
+      : `Pagado: <strong style="color:var(--green)">$${fmt(suma)}</strong> · Completo`;
   }
 }
 
@@ -1248,8 +1292,8 @@ function renderMetodosPagoAdmin(metodos) {
   cont.innerHTML = metodos.map(m => {
     const datosTxt = m.requiere_datos_moviles
       ? `<div class="metodo-pago-datos">${(m.datos_cedula||m.datos_banco||m.datos_telefono)
-          ? `${m.datos_cedula?`<strong>Cédula:</strong> ${esc(m.datos_cedula)}<br>`:''}${m.datos_banco?`<strong>Banco:</strong> ${esc(m.datos_banco)}<br>`:''}${m.datos_telefono?`<strong>Tel:</strong> ${esc(m.datos_telefono)}`:''}`
-          : 'Faltan tus datos — edita para agregarlos'}</div>`
+          ? `${m.datos_cedula?`<strong>Cédula:</strong> ${esc(m.datos_cedula)}<br>`:''}${m.datos_banco?`<strong>Banco:</strong> ${esc(m.datos_banco)}<br>`:''}${m.datos_telefono?`<strong>Teléfono:</strong> ${esc(m.datos_telefono)}`:''}`
+          : 'Datos incompletos. Edite el método para completarlos.'}</div>`
       : '';
     return `<div class="metodo-pago-card">
       <div class="metodo-pago-top">
@@ -1273,7 +1317,7 @@ function abrirModalMetodoPago() {
   document.getElementById('metodo-datos-banco').value = '';
   document.getElementById('metodo-datos-telefono').value = '';
   document.getElementById('metodo-datos-fijos').style.display = 'none';
-  document.getElementById('modal-metodo-titulo').textContent = 'Nuevo Método de Pago';
+  document.getElementById('modal-metodo-titulo').textContent = 'Nuevo método de pago';
   abrirModal('modal-metodo-pago');
 }
 // Abre el formulario con los datos del método elegido
@@ -1285,7 +1329,7 @@ function editarMetodoPago(m) {
   document.getElementById('metodo-datos-banco').value = m.datos_banco || '';
   document.getElementById('metodo-datos-telefono').value = m.datos_telefono || '';
   document.getElementById('metodo-datos-fijos').style.display = m.requiere_datos_moviles ? 'block' : 'none';
-  document.getElementById('modal-metodo-titulo').textContent = 'Editar Método de Pago';
+  document.getElementById('modal-metodo-titulo').textContent = 'Editar Método de pago';
   abrirModal('modal-metodo-pago');
 }
 // Muestra los datos del vendedor (cédula, banco, teléfono) si aplica
@@ -1296,7 +1340,7 @@ function toggleMetodoDatosFijos() {
 async function guardarMetodoPago() {
   const id = document.getElementById('metodo-id').value;
   const nombre = document.getElementById('metodo-nombre').value.trim();
-  if (!nombre) { notificar('Escribe un nombre', 'warning'); return; }
+  if (!nombre) { notificar('Ingrese un nombre', 'warning'); return; }
   const body = {
     nombre,
     requiere_datos_moviles: document.getElementById('metodo-requiere-moviles').checked,
@@ -1310,7 +1354,7 @@ async function guardarMetodoPago() {
     const res = await fetchAdmin(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
     const d = await res.json();
     if (!res.ok) { notificar(d.error || 'Error', 'error'); return; }
-    notificar(id ? 'Método actualizado ✓' : 'Método agregado ✓', 'success');
+    notificar(id ? 'Método actualizado' : 'Método agregado', 'success');
     cerrarModal('modal-metodo-pago');
     cargarMetodosPagoAdmin(); cargarMetodosPagoPOS();
   } catch(e) {}
@@ -1320,7 +1364,7 @@ async function toggleActivoMetodoPago(id, nuevoEstado) {
   try {
     await fetchAdmin(`/api/metodos-pago/${id}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({activo: nuevoEstado})});
     cargarMetodosPagoAdmin(); cargarMetodosPagoPOS();
-    notificar(nuevoEstado ? 'Método activado ✓' : 'Método desactivado ✓', 'success');
+    notificar(nuevoEstado ? 'Método activado' : 'Método desactivado', 'success');
   } catch(e) {}
 }
 // Pide confirmación y elimina (o desactiva) el método
@@ -1486,23 +1530,23 @@ async function posBuscarPorCodigo(codigo, desdeProcesar) {
     const d = await res.json();
     if (!res.ok) { manejarCodigoNoEncontrado(codigo); return; }
     posAgregarProducto(d.id, d.nombre, d.precio_venta, d.stock, d.imagen_url, 1, d.unidad, d.tipo_medida);
-  } catch(e) { notificar('Error al buscar código', 'error'); }
+  } catch(e) { notificar('No se pudo buscar el código', 'error'); }
 }
 // Código desconocido: el admin puede registrarlo, el cajero recibe un aviso
 function manejarCodigoNoEncontrado(codigo) {
   if (isAdmin) {
-    notificar(`Código ${codigo} no registrado. Completa los datos para agregarlo.`, 'warning');
+    notificar(`El código ${codigo} no está registrado. Complete los datos para agregarlo.`, 'warning');
     abrirModalProducto(codigo);
     setTimeout(() => buscarInfoPorCodigo(), 300);
   } else {
-    notificar(`Código ${codigo} no está registrado. Solicita a un administrador que lo agregue.`, 'warning');
+    notificar(`El código ${codigo} no está registrado. Solicite a un administrador que lo agregue.`, 'warning');
   }
 }
 // Agrega al carrito el producto elegido en la lista desplegable
 function posAgregarSeleccionado() {
   const sel = document.getElementById('pos-select-prod');
   const opt = sel.options[sel.selectedIndex];
-  if (!opt || !opt.value) { notificar('Selecciona un producto', 'warning'); return; }
+  if (!opt || !opt.value) { notificar('Seleccione un producto', 'warning'); return; }
   const crudo = document.getElementById('pos-cantidad').value.trim();
   const cant = crudo === '' ? 1 : Number(crudo);
   if (!isFinite(cant) || cant <= 0) { notificar('La cantidad debe ser un número mayor que 0', 'warning'); return; }
@@ -1516,11 +1560,11 @@ function posAgregarProducto(id, nombre, precio, stockDisp, imagen, cantidad, uni
   if (cantidad <= 0) { notificar('Cantidad inválida: debe ser mayor que 0', 'warning'); return; }
   // Producto con el precio en 0 (o dañado): no se vende y se avisa
   if (!(parseFloat(precio) > 0)) {
-    notificar(`Producto mal elaborado: "${nombre}" tiene el precio en $${fmt(parseFloat(precio) || 0)}. ${isAdmin ? 'Corrígelo en Inventario.' : 'Avisa al administrador para que lo corrija.'}`, 'error');
+    notificar(`Producto mal elaborado: "${nombre}" tiene el precio en $${fmt(parseFloat(precio) || 0)}. ${isAdmin ? 'Corríjalo en Inventario.' : 'Informe al administrador para que lo corrija.'}`, 'error');
     return;
   }
   if ((tipo || 'unidad') === 'unidad' && Math.abs(cantidad - Math.round(cantidad)) > 1e-9) {
-    notificar(`"${nombre}" se vende por unidad: escribe un número entero (sin decimales)`, 'warning'); return;
+    notificar(`"${nombre}" se vende por unidad: escriba un número entero (sin decimales)`, 'warning'); return;
   }
   if (stockDisp <= 0) { notificar(`"${nombre}" no tiene stock disponible`, 'error'); return; }
   const enCarrito = posCarrito.filter(i => i.producto_id === id).reduce((a,i) => a + (parseFloat(i.cantidad)||0), 0);
@@ -1532,15 +1576,16 @@ function posAgregarProducto(id, nombre, precio, stockDisp, imagen, cantidad, uni
   if (existing) existing.cantidad = Math.round((existing.cantidad + cantidad) * 1000) / 1000;
   else posCarrito.push({producto_id:id, nombre, imagen_url:imagen, cantidad, precio_unitario:precio, stock_disp:stockDisp, unidad: unidad || ''});
   renderPosCarrito();
-  notificar(`${nombre} × ${cantidad} ${unidad||''} agregado ✓`, 'success');
+  notificar(`${nombre} × ${cantidad} ${unidad||''} agregado`, 'success');
 }
 // Quita una línea del carrito
 function posQuitar(idx) { posCarrito.splice(idx,1); renderPosCarrito(); }
 // Dibuja el carrito y sus totales en USD y Bs
 function renderPosCarrito() {
+  guardarCarritoLocal();
   const tbody = document.getElementById('pos-carrito-tbody');
   if (!posCarrito.length) {
-    tbody.innerHTML = `<tr id="pos-empty-row"><td colspan="6" class="carrito-vacio"><i class="fas fa-barcode"></i>Escanea o busca un producto para comenzar</td></tr>`;
+    tbody.innerHTML = `<tr id="pos-empty-row"><td colspan="6" class="carrito-vacio"><i class="fas fa-barcode"></i>Escanee o busque un producto para comenzar</td></tr>`;
     document.getElementById('pos-total-box').style.display = 'none';
     return;
   }
@@ -1576,7 +1621,7 @@ function renderPosCarrito() {
 }
 // Pasa del carrito al paso de pago
 function irAPagar() {
-  if (!posCarrito.length) { notificar('Agrega productos primero', 'warning'); return; }
+  if (!posCarrito.length) { notificar('Agregue productos primero', 'warning'); return; }
   const total = _totalCarrito();
   const paso = document.getElementById('pos-paso-pago');
   if (paso) paso.style.display = 'block';
@@ -1671,7 +1716,7 @@ async function confirmarPausar() {
     cerrarModal('modal-pausar');
     _vaciarCarritoPos();
     await cargarPausadas();
-    notificar('Factura en pausa ✓ Ya puedes atender a otro cliente', 'success');
+    notificar('Factura en pausa. Ya puede atender a otro cliente.', 'success');
     enfocarBarcode();
   } finally { btn.disabled = false; }
 }
@@ -1719,7 +1764,7 @@ async function retomarPausada(id) {
   await cargarPausadas();
   cerrarModal('modal-pausadas');
   (d.avisos || []).forEach(a => notificar(a, 'warning'));
-  notificar(`Factura "${d.nombre}" retomada ✓`, 'success');
+  notificar(`Factura "${d.nombre}" retomada`, 'success');
   enfocarBarcode();
 }
 // Descarta una factura en pausa (pide confirmación)
@@ -1740,7 +1785,7 @@ async function posConfirmarVenta() {
   // Modo normal (un solo pago): leer el formulario actual
   if (!pagoEnPartes) {
     if (!metodoPagoSeleccionado) {
-      notificar('Selecciona un método de pago', 'warning'); return;
+      notificar('Seleccione un método de pago', 'warning'); return;
     }
     const pago = _leerPagoFormulario();
     if (!pago) return;
@@ -1759,13 +1804,13 @@ async function posConfirmarVenta() {
       if (!pago) return;   // _leerPagoFormulario ya explicó qué falta
       const usd = pago.monto_usd != null ? pago.monto_usd : pago.monto;
       if (usd > restante + 0.009) {
-        notificar(`El pago escrito ($${fmt(usd)}) es mayor que lo que falta ($${fmt(restante)}). Ajusta el monto.`, 'warning');
+        notificar(`El pago escrito ($${fmt(usd)}) es mayor que lo que falta ($${fmt(restante)}). Ajuste el monto.`, 'warning');
         return;
       }
       pagos = [...pagos, pago];
     }
     if (!pagos.length) {
-      notificar('En pago en partes: agrega al menos un pago con el botón "Agregar este pago"', 'warning');
+      notificar('En pago en partes, agregue al menos un pago con el botón "Agregar este pago"', 'warning');
       return;
     }
     const total = _totalCarrito();
@@ -1778,7 +1823,7 @@ async function posConfirmarVenta() {
 
   const conf = document.getElementById('pos-pago-confirmado');
   if (!conf || !conf.checked) {
-    notificar('Marca la casilla: "Confirmo el pago" antes de cobrar', 'warning');
+    notificar('Marque la casilla "Confirmo el pago" antes de cobrar', 'warning');
     const wrap = document.getElementById('pos-pago-confirm-wrap');
     if (wrap) { wrap.style.display = 'flex'; wrap.scrollIntoView({behavior:'smooth', block:'center'}); }
     return;
@@ -1808,7 +1853,7 @@ async function posConfirmarVenta() {
     cargarProductosVenta();
     if (isAdmin) { cargarDashboard(); cargarInventario(); }
   } catch(e) {
-    notificar('Error al registrar la venta', 'error');
+    notificar('No se pudo registrar la venta', 'error');
   } finally {
     btn.disabled = false; btn.innerHTML = '<i class="fas fa-check-circle"></i> Confirmar Venta';
   }
@@ -1871,7 +1916,7 @@ ${totalBs ? `<div class="tk-r tk-b"><span>TOTAL Bs</span><span>Bs ${totalBs}</sp
 ${pagoDet}
 <div class="tk-c">Items: ${nItems}</div>
 <div class="tk-sep">--------------------------------</div>
-<div class="tk-c">¡Gracias por su compra!</div>
+<div class="tk-c">Gracias por su compra</div>
 </div>`;
 }
 // Muestra el recibo en pantalla
@@ -1895,7 +1940,7 @@ function reimprimirVenta(gi) {
 // ── HISTORIAL VENTAS ──────────────────────────────────
 async function cargarVentas() {
   if (!isAdmin) {
-    notificar('Inicia sesión de administrador para ver ventas', 'warning');
+    notificar('Inicie sesión como administrador para ver las ventas', 'warning');
     return;
   }
   const fi = document.getElementById('v-fecha-ini')?.value || '';
@@ -1914,7 +1959,7 @@ async function cargarVentas() {
     renderVentas(ventasCache);
   } catch (e) {
     console.error(e);
-    notificar('Error al cargar ventas', 'error');
+    notificar('No se pudieron cargar las ventas', 'error');
   }
 }
 // Dibuja el historial de ventas agrupado por factura
@@ -1926,7 +1971,7 @@ function renderVentas(grupos) {
   const totIngBs = grupos.reduce((a,g) => a + g.total * tasaDe(g), 0);
   const totGanBs = grupos.reduce((a,g) => a + g.ganancia * tasaDe(g), 0);
   document.getElementById('ventas-stats').innerHTML = `
-    <div class="vstat"><div class="vstat-label">Total Ventas</div><div class="vstat-value">${grupos.length}</div></div>
+    <div class="vstat"><div class="vstat-label">Total de ventas</div><div class="vstat-value">${grupos.length}</div></div>
     <div class="vstat"><div class="vstat-label">Ingresos</div><div class="vstat-value" style="color:var(--accent3)">$${fmt(totIng)}</div>${totIngBs?`<div class="vstat-bs">Bs ${fmtBs(totIngBs)}</div>`:''}</div>
     <div class="vstat"><div class="vstat-label">Ganancia</div><div class="vstat-value" style="color:var(--green)">$${fmt(totGan)}</div>${totGanBs?`<div class="vstat-bs">Bs ${fmtBs(totGanBs)}</div>`:''}</div>`;
   if (!grupos.length) {
@@ -1952,12 +1997,13 @@ function renderVentas(grupos) {
     const notasTxt = g.notas ? `<div class="venta-grupo-notas"><i class="fas fa-sticky-note"></i> ${esc(g.notas)}</div>` : '';
     return `<div class="venta-grupo">
       <div class="venta-grupo-header" onclick="toggleGrupo(${gi})">
-        <span class="venta-grupo-num">Venta #${g.venta_grupo_id}</span>
+        <span class="venta-grupo-num">Venta #${g.venta_grupo_id}</span>${g.solicitud_pendiente ? '<span class="estado-pill pend">Solicitud pendiente</span>' : ''}
         <span class="venta-grupo-metodo"><i class="fas fa-credit-card"></i> ${esc(g.metodo_pago_nombre)}</span>
         <span class="venta-grupo-fecha">${fecha}</span>
         <span style="color:var(--ts);font-size:12px">${g.items.length} prod.</span>
         <span class="venta-grupo-total">$${fmt(g.total)}</span>${totalBs}
         <div class="venta-grupo-actions" onclick="event.stopPropagation()">
+          <button class="btn-edit-venta" onclick="verFactura(${g.venta_grupo_id})" title="Ver detalle y cambios"><i class="fas fa-circle-info"></i></button>
           <button class="btn-edit-venta" onclick="reimprimirVenta(${gi})" title="Reimprimir"><i class="fas fa-print"></i></button>
           <button class="btn-edit-venta" onclick="abrirEditarVenta(${g.venta_grupo_id})" title="Editar"><i class="fas fa-pen"></i></button>
           <button class="btn-del-venta" onclick="eliminarGrupoVenta(${g.venta_grupo_id})" title="Eliminar"><i class="fas fa-trash"></i></button>
@@ -1974,28 +2020,36 @@ function toggleGrupo(gi) {
 }
 // Borra los filtros del historial de ventas
 function limpiarFiltrosVentas() {
-  const ini = document.getElementById('v-fecha-ini');
-  const fin = document.getElementById('v-fecha-fin');
-  if (ini) ini.value = '';
-  if (fin) fin.value = '';
-  // Sin fechas = todas las ventas
-  cargarVentas().then(() => {
-    notificar('Filtros limpiados — mostrando todas las ventas', 'success');
-  }).catch(() => {
-    notificar('Filtros limpiados', 'success');
-  });
+  const hoy = _fechaLocal();
+  document.getElementById('v-fecha-ini').value = hoy.slice(0, 8) + '01';   // vuelve al mes en curso
+  document.getElementById('v-fecha-fin').value = hoy;
+  cargarVentas();
+  notificar('Filtros restablecidos. Se muestra el mes en curso.', 'success');
 }
 // Pide confirmación y anula la venta (el stock vuelve al inventario)
 function eliminarGrupoVenta(gid) {
-  confirmarModal('¿Eliminar esta venta completa? El stock se repondrá.', async () => {
-    try {
-      const res = await fetchAdmin(`/api/ventas/grupo/${gid}`, {method:'DELETE'});
-      const d = await res.json().catch(() => ({}));
-      if (!res.ok) { notificar(d.error || 'No se pudo eliminar la venta', 'error'); return; }
-      notificar('Venta eliminada. Stock repuesto ✓', 'success');
-      cargarVentas(); cargarDashboard(); cargarProductosVenta();
-    } catch(e) { notificar('Error de conexión al eliminar la venta', 'error'); }
-  });
+  const g = ventasCache.find(x => x.venta_grupo_id === gid);
+  document.getElementById('anu-resumen').textContent = `Se anulará la factura #${gid}${g ? ` por $${fmt(g.total)}` : ''} y los productos volverán al inventario. Esta acción queda registrada con su nombre y la observación.`;
+  document.getElementById('anu-nombre').value = '';
+  document.getElementById('anu-obs').value = '';
+  document.getElementById('modal-anular').dataset.gid = gid;
+  abrirModal('modal-anular');
+}
+// Envía la anulación al servidor (exige nombre y observación)
+async function confirmarAnular() {
+  const gid = parseInt(document.getElementById('modal-anular').dataset.gid);
+  const quien = document.getElementById('anu-nombre').value.trim();
+  const obs = document.getElementById('anu-obs').value.trim();
+  if (quien.length < 2) { notificar('Escriba su nombre', 'warning'); return; }
+  if (obs.length < 5) { notificar('Escriba la observación: por qué se anula (mínimo 5 letras)', 'warning'); return; }
+  try {
+    const res = await fetchAdmin(`/api/ventas/grupo/${gid}`, {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({modificado_por: quien, observacion: obs})});
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { notificar(d.error || 'No se pudo anular la venta', 'error'); return; }
+    cerrarModal('modal-anular');
+    notificar('Factura anulada. Los productos volvieron al inventario y el cambio quedó en el Registro de cambios.', 'success');
+    cargarVentas(); cargarDashboard(); cargarProductosVenta(); refrescarBadgeSolicitudes(); refrescarBadgeCambios(); cargarSolicitudes();
+  } catch(e) { notificar('Error de conexión al anular la venta', 'error'); }
 }
 
 // ── EDITAR VENTA ───────────────────────────────────────
@@ -2013,8 +2067,10 @@ async function abrirEditarVenta(gid) {
   editPagos = grupo.pagos || [];
   editVentaIdsOriginales = grupo.items.map(i => i.id);
   document.getElementById('edit-grupo-id').value = gid;
-  document.getElementById('modal-editar-titulo').textContent = `Editar Venta — ${new Date(grupo.fecha).toLocaleDateString('es-ES')}`;
+  document.getElementById('modal-editar-titulo').textContent = `Editar factura — ${new Date(grupo.fecha).toLocaleDateString('es-ES')}`;
   document.getElementById('edit-pago-referencia').value = grupo.pago_referencia || '';
+  document.getElementById('edit-modificado-por').value = '';
+  document.getElementById('edit-observacion').value = '';
 
   try {
     const resM = await fetchAdmin('/api/metodos-pago');
@@ -2045,12 +2101,20 @@ function toggleEditMetodoExtra() {
 }
 // Quita un producto de la venta que se está editando
 function editQuitarItem(idx) {
-  if (editVentaItems.length <= 1) { notificar('Para eliminar toda la venta usa la basura en la lista', 'warning'); return; }
+  if (editVentaItems.length <= 1) { notificar('Para anular toda la factura, utilice la opción de anular del historial', 'warning'); return; }
   editVentaItems.splice(idx, 1);
   renderEditarVenta();
 }
 // Dibuja la tabla de edición de una venta
+let _renderEditVentaBusy = false;
 function renderEditarVenta() {
+  // Evita dibujar la tabla dos veces a la vez (un cambio de cantidad dispara 'change' otra vez al perder el foco)
+  if (_renderEditVentaBusy) return;
+  _renderEditVentaBusy = true;
+  try { _dibujarEditarVenta(); } finally { _renderEditVentaBusy = false; }
+}
+// Dibuja las filas de la tabla de edición y el total
+function _dibujarEditarVenta() {
   let total = 0;
   document.getElementById('edit-tbody').innerHTML = editVentaItems.map((item, idx) => {
     const sub = _subtotalLinea(item);
@@ -2079,7 +2143,12 @@ async function guardarEdicionVenta() {
   const idsActuales = editVentaItems.map(i => i.id);
   const eliminar_ids = editVentaIdsOriginales.filter(id => !idsActuales.includes(id));
   const items = editVentaItems.map(i => ({id:i.id, cantidad:i.cantidad, precio_unitario:i.precio_unitario}));
-  const cuerpo = {items, eliminar_ids};
+  // Quién modifica y por qué son obligatorios: quedan en el registro de cambios de la factura
+  const quien = document.getElementById('edit-modificado-por').value.trim();
+  const obs = document.getElementById('edit-observacion').value.trim();
+  if (quien.length < 2) { notificar('Escriba su nombre en "Modificado por"', 'warning'); return; }
+  if (obs.length < 5) { notificar('Escriba la observación: por qué se modifica la factura (mínimo 5 letras)', 'warning'); return; }
+  const cuerpo = {items, eliminar_ids, modificado_por: quien, observacion: obs};
   if (editPagos.length <= 1) {   // con un solo pago se puede cambiar el método y la referencia
     cuerpo.metodo_pago_id = parseInt(document.getElementById('edit-metodo-pago').value) || null;
     cuerpo.pago_referencia = document.getElementById('edit-pago-referencia').value.trim();
@@ -2087,11 +2156,463 @@ async function guardarEdicionVenta() {
   try {
     const res = await fetchAdmin(`/api/ventas/grupo/${gid}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(cuerpo)});
     const d = await res.json();
-    if (!res.ok) { notificar(d.error || 'Error al guardar', 'error'); return; }
-    notificar('Venta actualizada ✓', 'success');
+    if (!res.ok) { notificar(d.error || 'No se pudo guardar', 'error'); return; }
+    notificar('Factura modificada. El cambio quedó en el Registro de cambios para su revisión.', 'success');
     cerrarModal('modal-editar-venta');
-    cargarVentas(); cargarDashboard(); cargarProductosVenta();
+    cargarVentas(); cargarDashboard(); cargarProductosVenta(); refrescarBadgeSolicitudes(); refrescarBadgeCambios();
   } catch(e) { notificar('Error de conexión al guardar la venta', 'error'); }
+}
+
+// Fecha y hora legibles
+function _fechaHora(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? '' : d.toLocaleString('es-VE', {day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'});
+}
+// Estado de una solicitud como etiqueta de color
+function _pillSolicitud(estado, tipo) {
+  const accion = tipo === 'anular' ? 'Anulación' : 'Modificación';
+  const m = {pendiente: ['pend', 'pendiente'], atendida: ['ok', 'atendida'], rechazada: ['no', 'rechazada']}[estado];
+  return m ? `<span class="estado-pill ${m[0]}">${accion} ${m[1]}</span>` : '';
+}
+const _ETIQUETAS_CAMPO = {nombre:'Nombre', categoria:'Categoría', precio_compra:'Precio de compra', precio_venta:'Precio de venta', stock:'Stock',
+  stock_minimo:'Stock mínimo', stock_maximo:'Stock máximo', unidad:'Unidad', tipo_medida:'Tipo de medida', codigo_barras:'Código de barras',
+  proveedor_id:'Proveedor', descripcion:'Descripción'};
+// Texto de lo que cambió en una entrada del registro de cambios (factura o producto)
+function _lineasCambio(c) {
+  const det = c.detalle || {}, out = [];
+  if (det.cambios) det.cambios.forEach(x => out.push(`${_ETIQUETAS_CAMPO[x.campo] || x.campo}: de ${x.antes ?? '—'} a ${x.despues ?? '—'}`));
+  if (c.accion === 'editar' && det.lineas) {
+    det.lineas.forEach(l => out.push(`${l.producto}: cantidad de ${l.cantidad[0]} a ${l.cantidad[1]}` + (l.precio[0] !== l.precio[1] ? `, precio de $${fmt(l.precio[0])} a $${fmt(l.precio[1])}` : '')));
+    (det.eliminadas || []).forEach(l => out.push(`Se quitó: ${l.producto} (${l.cantidad})`));
+    if (det.metodo_pago) out.push(`Método de pago: de ${det.metodo_pago[0]} a ${det.metodo_pago[1]}`);
+    if (det.referencia) out.push(`Referencia: de ${det.referencia[0] || '—'} a ${det.referencia[1] || '—'}`);
+    if (det.total && det.total[0] !== det.total[1]) out.push(`Total: de $${fmt(det.total[0])} a $${fmt(det.total[1])}`);
+  } else if (c.accion === 'anular') {
+    out.push(`Total anulado: $${fmt(det.total || 0)}`);
+    (det.lineas || []).forEach(l => out.push(`${l.producto} × ${l.cantidad}`));
+  } else if (c.accion === 'eliminar_registro') {
+    out.push(`Facturas eliminadas: ${det.facturas}`, `Total de ventas: $${fmt(det.total || 0)}`, `Ganancia: $${fmt(det.ganancia || 0)}`);
+  } else if (c.accion === 'rechazar_solicitud') {
+    out.push(`Solicitud de ${det.solicitante}: ${det.motivo}`);
+  }
+  return out;
+}
+// Lista de cambios (quién, cuándo, por qué y qué cambió)
+function _htmlCambios(lista) {
+  const etiqueta = {editar: 'Modificada', anular: 'Anulada', rechazar_solicitud: 'Solicitud rechazada', eliminar_registro: 'Registro eliminado'};
+  return lista.map(c => `<div class="cambio-item"><strong>${etiqueta[c.accion] || c.accion}</strong> — ${esc(c.usuario)} · ${esc(_fechaHora(c.fecha))}
+    <small><b>Observación:</b> ${esc(c.observacion || '—')}</small>${_lineasCambio(c).map(l => `<small>• ${esc(l)}</small>`).join('')}</div>`).join('');
+}
+// Historial de cambios de un producto dentro de su formulario
+async function cargarHistorialProducto(id) {
+  try {
+    const res = await fetchAdmin(`/api/productos/${id}/historial`);
+    if (!res.ok) return;
+    const lista = await res.json();
+    if (editandoId !== id || !lista.length) return;
+    document.getElementById('prod-historial').innerHTML = `<div class="fac-detalle"><h4><i class="fas fa-clock-rotate-left"></i> Historial de cambios</h4></div>` + _htmlCambios(lista);
+  } catch (e) { /* sin historial */ }
+}
+
+// ── FACTURAS (consulta del trabajador) ─────────────────────
+let facturaActual = null;
+let _tFacturas = null;
+// Busca facturas por número y fechas (no muestra costos ni ganancias)
+async function cargarFacturas() {
+  const p = new URLSearchParams();
+  const num = document.getElementById('fac-numero').value.trim();
+  const fi = document.getElementById('fac-fecha-ini').value, ff = document.getElementById('fac-fecha-fin').value;
+  if (num) p.append('numero', num);
+  if (fi) p.append('fecha_inicio', fi);
+  if (ff) p.append('fecha_fin', ff);
+  const cont = document.getElementById('facturas-lista');
+  try {
+    const res = await fetch(`/api/facturas?${p}`);
+    const lista = await res.json();
+    if (!res.ok) { cont.innerHTML = ''; notificar(lista.error || 'No se pudieron cargar las facturas', 'error'); return; }
+    if (!lista.length) { cont.innerHTML = '<div class="pausadas-vacio"><i class="fas fa-file-circle-question"></i><br>No hay facturas con ese filtro</div>'; return; }
+    cont.innerHTML = lista.map(f => `<div class="fac-item">
+      <div><strong>Factura #${f.numero}</strong>${f.modificada ? '<span class="estado-pill mod">Modificada</span>' : ''}${_pillSolicitud(f.solicitud, f.solicitud_tipo)}
+        <small>${esc(_fechaHora(f.fecha))} · ${f.lineas} producto(s) · ${esc(f.metodo_pago_nombre)}</small></div>
+      <div class="fac-total">$${fmt(f.total)}</div>
+      <button class="btn-primary btn-sm" onclick="verFactura(${f.numero})"><i class="fas fa-eye"></i> Ver detalle</button>
+    </div>`).join('');
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+// Busca mientras se escribe el número
+function filtrarFacturasDebounce() { clearTimeout(_tFacturas); _tFacturas = setTimeout(cargarFacturas, 300); }
+// Borra los filtros de facturas
+function limpiarFiltrosFacturas() {
+  ['fac-numero', 'fac-fecha-ini', 'fac-fecha-fin'].forEach(id => { document.getElementById(id).value = ''; });
+  cargarFacturas();
+}
+// Arma el detalle de una factura: productos, pagos, solicitudes y cambios
+function _htmlFacturaDetalle(d) {
+  const tasa = d.tasa_bs || 0;
+  const items = d.items.map(i => `<tr><td>${esc(i.producto_nombre)}</td><td>${i.cantidad} ${esc(i.unidad || '')}</td><td>$${fmt(i.precio_unitario)}</td><td>$${fmt(i.total)}</td></tr>`).join('');
+  const pagos = d.pagos.map(p => {
+    const bs = String(p.moneda).toUpperCase() === 'BS' && p.monto_moneda != null;
+    return `<tr><td>${esc(p.metodo_pago_nombre)}</td><td>${bs ? 'Bs ' + fmtBs(p.monto_moneda) + ' (≈ $' + fmt(p.monto_usd) + ')' : '$' + fmt(p.monto_usd)}</td><td>${esc(p.referencia || '—')}</td></tr>`;
+  }).join('');
+  const sol = d.solicitudes.map(q => `<div class="cambio-item"><strong>Solicitud de ${esc(q.solicitante)}</strong> ${_pillSolicitud(q.estado, q.tipo)} · ${esc(_fechaHora(q.fecha))}
+    <small><b>${q.tipo === 'anular' ? 'Motivo de la anulación' : 'Error indicado'}:</b> ${esc(q.motivo)}</small>${q.resuelto_por ? `<small><b>${q.estado === 'rechazada' ? 'Rechazada' : 'Atendida'} por:</b> ${esc(q.resuelto_por)} — ${esc(q.nota || '')}</small>` : ''}</div>`).join('');
+  return `<div class="fac-detalle">
+    <p style="font-size:13px;color:var(--ts)">${esc(_fechaHora(d.fecha))}${tasa ? ` · Tasa de ese día: Bs ${fmtBs(tasa)}` : ''}${d.notas ? ` · Nota: ${esc(d.notas)}` : ''}</p>
+    <table><thead><tr><th>Producto</th><th>Cantidad</th><th>Precio</th><th>Subtotal</th></tr></thead><tbody>${items}</tbody></table>
+    <p style="text-align:right;font-weight:800;color:var(--accent)">Total: $${fmt(d.total)}${tasa ? ` <small style="color:var(--orange)">(Bs ${fmtBs(d.total * tasa)})</small>` : ''}</p>
+    <h4><i class="fas fa-credit-card"></i> Pagos</h4><table><thead><tr><th>Método</th><th>Monto</th><th>Referencia</th></tr></thead><tbody>${pagos || '<tr><td colspan="3">Sin pagos registrados</td></tr>'}</tbody></table>
+    ${sol ? `<h4><i class="fas fa-inbox"></i> Solicitudes de modificación</h4>${sol}` : ''}
+    ${d.cambios.length ? `<h4><i class="fas fa-clock-rotate-left"></i> Historial de cambios</h4>${_htmlCambios(d.cambios)}` : ''}
+  </div>`;
+}
+// Abre el detalle de una factura (trabajador y administrador)
+async function verFactura(gid) {
+  let d;
+  try {
+    const res = await fetch(`/api/facturas/${gid}`);
+    d = await res.json();
+    if (!res.ok) { notificar(d.error || 'No se pudo abrir la factura', 'error'); return; }
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); return; }
+  facturaActual = d;
+  document.getElementById('factura-detalle-titulo').innerHTML = `<i class="fas fa-file-invoice"></i> Factura #${d.numero}`;
+  document.getElementById('factura-detalle-body').innerHTML = _htmlFacturaDetalle(d);
+  // El trabajador puede solicitar la modificación (si no hay ya una pendiente); el administrador la modifica directamente
+  const hay = tipo => d.solicitudes.some(q => q.estado === 'pendiente' && q.tipo === tipo);
+  document.getElementById('btn-solicitar-mod').style.display = (isAdmin || hay('modificar')) ? 'none' : '';
+  document.getElementById('btn-solicitar-anular').style.display = (isAdmin || hay('anular')) ? 'none' : '';
+  document.getElementById('btn-admin-anular').style.display = isAdmin ? '' : 'none';
+  abrirModal('modal-factura-detalle');
+}
+// Abre el formulario de solicitud (modificar o anular) con el número de la factura ya escrito
+function abrirSolicitud(tipo) {
+  tipo = tipo === 'anular' ? 'anular' : 'modificar';
+  document.getElementById('modal-solicitud').dataset.tipo = tipo;
+  document.getElementById('sol-titulo').innerHTML = tipo === 'anular' ? '<i class="fas fa-rotate-left"></i> Solicitar anulación' : '<i class="fas fa-pen-to-square"></i> Solicitar modificación';
+  document.getElementById('sol-ayuda').textContent = tipo === 'anular'
+    ? 'Use esta opción cuando la compra no se realizó y se hizo la devolución. El administrador revisará la solicitud y anulará la factura. Todos los campos son obligatorios.'
+    : 'El administrador revisará la solicitud. Todos los campos son obligatorios.';
+  document.getElementById('sol-motivo-label').textContent = tipo === 'anular' ? 'Motivo de la anulación *' : 'Error que presenta la factura *';
+  document.getElementById('sol-motivo').placeholder = tipo === 'anular' ? 'Ejemplo: el cliente no concretó la compra y se le devolvió el dinero' : 'Explique qué está mal y cómo debería quedar';
+  document.getElementById('sol-nombre').value = '';
+  document.getElementById('sol-numero').value = facturaActual ? facturaActual.numero : '';
+  document.getElementById('sol-motivo').value = '';
+  abrirModal('modal-solicitud');
+  setTimeout(() => document.getElementById('sol-nombre').focus(), 150);
+}
+// Envía la solicitud (nombre, número de factura y motivo son obligatorios)
+async function enviarSolicitud() {
+  const tipo = document.getElementById('modal-solicitud').dataset.tipo === 'anular' ? 'anular' : 'modificar';
+  const nombre = document.getElementById('sol-nombre').value.trim();
+  const numero = parseInt(document.getElementById('sol-numero').value);
+  const motivo = document.getElementById('sol-motivo').value.trim();
+  if (nombre.length < 2) { notificar('Ingrese su nombre', 'warning'); return; }
+  if (!(numero > 0)) { notificar('Ingrese el número de la factura', 'warning'); return; }
+  if (motivo.length < 8) { notificar(tipo === 'anular' ? 'Indique el motivo de la anulación (mínimo 8 letras)' : 'Explique el error de la factura (mínimo 8 letras)', 'warning'); return; }
+  const btn = document.getElementById('btn-enviar-sol');
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/solicitudes-modificacion', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({nombre, venta_grupo_id: numero, motivo, tipo})});
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { notificar(d.error || 'No se pudo enviar la solicitud', 'error'); return; }
+    cerrarModal('modal-solicitud');
+    notificar(`Solicitud de ${tipo === 'anular' ? 'anulación' : 'modificación'} enviada. El administrador revisará la factura #${numero}.`, 'success');
+    cargarFacturas();
+    if (facturaActual && facturaActual.numero === numero) verFactura(numero);
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); } finally { btn.disabled = false; }
+}
+// El administrador anula la factura que tiene abierta en el detalle
+function anularDesdeDetalle() {
+  if (!facturaActual) return;
+  const gid = facturaActual.numero;
+  cerrarModal('modal-factura-detalle');
+  eliminarGrupoVenta(gid);
+}
+
+// ── SOLICITUDES (administrador) ────────────────────────────
+let _solicitudes = [];
+// Actualiza el contador de solicitudes pendientes del menú
+async function refrescarBadgeSolicitudes() {
+  if (!isAdmin) return;
+  try {
+    const res = await fetch('/api/solicitudes-modificacion');
+    if (!res.ok) return;
+    const d = await res.json();
+    const b = document.getElementById('solicitudes-badge');
+    b.textContent = d.pendientes; b.style.display = d.pendientes ? 'inline-block' : 'none';
+  } catch (e) { /* sin conexión: se conserva el contador */ }
+}
+// Lista las solicitudes de los trabajadores
+async function cargarSolicitudes() {
+  if (!isAdmin) return;
+  const estado = document.getElementById('sol-filtro').value;
+  try {
+    const res = await fetchAdmin(`/api/solicitudes-modificacion?estado=${estado}`);
+    const d = await res.json();
+    if (!res.ok) return;
+    _solicitudes = d.solicitudes;
+    const b = document.getElementById('solicitudes-badge');
+    b.textContent = d.pendientes; b.style.display = d.pendientes ? 'inline-block' : 'none';
+    const cont = document.getElementById('solicitudes-lista');
+    if (!_solicitudes.length) { cont.innerHTML = '<div class="pausadas-vacio"><i class="fas fa-circle-check"></i><br>No hay solicitudes pendientes</div>'; return; }
+    cont.innerHTML = _solicitudes.map(q => `<div class="solicitud-item">
+      <div class="sol-top"><div><strong>Factura #${q.venta_grupo_id}</strong> ${_pillSolicitud(q.estado, q.tipo)}
+        <small style="display:block;color:var(--ts)">Solicitada por <b>${esc(q.solicitante)}</b> · ${esc(_fechaHora(q.fecha))} · Total $${fmt(q.total)}</small></div>
+        <div class="pausada-acciones">
+          <button class="btn-secondary btn-sm" onclick="verFactura(${q.venta_grupo_id})"><i class="fas fa-eye"></i> Ver factura</button>
+          ${q.estado === 'pendiente' ? `${q.tipo === 'anular'
+            ? `<button class="btn-primary btn-sm" onclick="eliminarGrupoVenta(${q.venta_grupo_id})"><i class="fas fa-ban"></i> Anular factura</button>`
+            : `<button class="btn-primary btn-sm" onclick="atenderSolicitud(${q.venta_grupo_id}, '${esc(q.fecha_factura || '')}')"><i class="fas fa-pen"></i> Modificar</button>`}
+          <button class="btn-secondary btn-sm" onclick="abrirRechazo(${q.id})"><i class="fas fa-ban"></i> Rechazar</button>` : ''}
+        </div></div>
+      <p><b>${q.tipo === 'anular' ? 'Motivo de la anulación' : 'Error indicado'}:</b> ${esc(q.motivo)}</p>
+      ${q.resuelto_por ? `<p style="color:var(--ts)"><b>${q.estado === 'rechazada' ? 'Rechazada' : 'Atendida'} por ${esc(q.resuelto_por)}:</b> ${esc(q.nota)}</p>` : ''}
+    </div>`).join('');
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+// Abre la edición de la factura de una solicitud
+async function atenderSolicitud(gid, fecha) {
+  const dia = String(fecha || '').slice(0, 10);
+  document.getElementById('v-fecha-ini').value = dia;
+  document.getElementById('v-fecha-fin').value = dia;
+  activarPagina('ventas');
+  await abrirEditarVenta(gid);
+}
+// Abre la ventana para rechazar una solicitud
+function abrirRechazo(sid) {
+  const q = _solicitudes.find(x => x.id === sid);
+  if (!q) return;
+  document.getElementById('rech-resumen').textContent = `Solicitud de ${q.solicitante} sobre la factura #${q.venta_grupo_id}: ${q.motivo}`;
+  document.getElementById('rech-nombre').value = '';
+  document.getElementById('rech-obs').value = '';
+  document.getElementById('modal-rechazo').dataset.sid = sid;
+  abrirModal('modal-rechazo');
+}
+// Rechaza la solicitud (exige nombre y observación)
+async function confirmarRechazo() {
+  const sid = parseInt(document.getElementById('modal-rechazo').dataset.sid);
+  const quien = document.getElementById('rech-nombre').value.trim();
+  const obs = document.getElementById('rech-obs').value.trim();
+  if (quien.length < 2) { notificar('Escriba su nombre', 'warning'); return; }
+  if (obs.length < 5) { notificar('Escriba la observación: por qué se rechaza (mínimo 5 letras)', 'warning'); return; }
+  try {
+    const res = await fetchAdmin(`/api/solicitudes-modificacion/${sid}`, {method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({modificado_por: quien, observacion: obs})});
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { notificar(d.error || 'No se pudo rechazar la solicitud', 'error'); return; }
+    cerrarModal('modal-rechazo');
+    notificar('Solicitud rechazada', 'success');
+    cargarSolicitudes();
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+
+// ── TASA DEL DÓLAR POR DÍA (administrador) ─────────────────
+// Muestra las tasas guardadas por día
+async function cargarTasasDia() {
+  if (!isAdmin) return;
+  const f = document.getElementById('td-fecha');
+  if (f && !f.value) f.value = _fechaLocal();
+  try {
+    const res = await fetchAdmin('/api/tasas-dia');
+    if (!res.ok) return;
+    const lista = await res.json();
+    const origen = {internet: 'automática', manual: 'escrita a mano', ventas: 'tomada de las ventas'};
+    document.getElementById('tasas-dia-lista').innerHTML = lista.length
+      ? lista.slice(0, 20).map(t => `<div class="tasas-dia-lista-item"><span>${esc(t.fecha.split('-').reverse().join('/'))}</span><span>Bs ${fmtBs(t.tasa)} <small style="color:var(--ts)">(${origen[t.fuente] || esc(t.fuente)})</small></span></div>`).join('')
+      : '<div class="pausadas-vacio">Aún no hay tasas guardadas</div>';
+  } catch (e) { /* sin conexión */ }
+}
+// Guarda la tasa de una fecha
+async function guardarTasaDia() {
+  const fecha = document.getElementById('td-fecha').value;
+  const tasa = Number(document.getElementById('td-tasa').value);
+  if (!fecha) { notificar('Elija la fecha', 'warning'); return; }
+  if (!(tasa > 0)) { notificar('La tasa debe ser un número mayor que 0', 'warning'); return; }
+  try {
+    const res = await fetchAdmin('/api/tasas-dia', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({fecha, tasa})});
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { notificar(d.error || 'No se pudo guardar la tasa', 'error'); return; }
+    document.getElementById('td-tasa').value = '';
+    notificar('Tasa guardada. Los reportes de esa fecha la usarán.', 'success');
+    cargarTasasDia(); cargarTasa();
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+
+// ── REGISTROS MENSUALES DE VENTAS (historial de ventas) ──
+let _registros = [];
+let _registroMes = null;
+// Pone la primera letra en mayúscula ("noviembre de 2026" -> "Noviembre de 2026")
+function _capitalizar(t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+// Lista los meses anteriores guardados
+async function cargarRegistros() {
+  if (!isAdmin) return;
+  const cont = document.getElementById('registros-lista');
+  try {
+    const res = await fetchAdmin('/api/registros-mensuales');
+    const d = await res.json();
+    if (!res.ok) return;
+    _registros = d.registros;
+    if (!_registros.length) { cont.innerHTML = `<div class="pausadas-vacio">Aún no hay meses anteriores. Al comenzar el próximo mes, las ventas de ${esc(d.mes_actual_nombre)} quedarán guardadas aquí.</div>`; return; }
+    cont.innerHTML = _registros.map(r => `<div class="registro-item">
+      <div><strong>${esc(_capitalizar(r.nombre))}</strong><small>${r.facturas} factura(s) · Ingresos $${fmt(r.total)} · Ganancia $${fmt(r.ganancia)}</small></div>
+      <div class="pausada-acciones">
+        <button class="btn-secondary btn-sm" onclick="verRegistro('${r.mes}')"><i class="fas fa-eye"></i> Ver</button>
+        <button class="btn-secondary btn-sm" onclick="descargarRegistro('${r.mes}')"><i class="fas fa-download"></i> Descargar</button>
+        <button class="btn-secondary btn-sm" onclick="eliminarRegistro('${r.mes}')"><i class="fas fa-trash"></i> Eliminar</button>
+      </div></div>`).join('');
+  } catch (e) { /* sin conexión */ }
+}
+// Muestra el detalle de un mes: totales, métodos de pago, días y cada factura
+async function verRegistro(mes) {
+  let d;
+  try {
+    const res = await fetchAdmin(`/api/registros-mensuales/${mes}`);
+    d = await res.json();
+    if (!res.ok) { notificar(d.error || 'No se pudo abrir el registro', 'error'); return; }
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); return; }
+  _registroMes = mes;
+  document.getElementById('registro-titulo').innerHTML = `<i class="fas fa-box-archive"></i> ${esc(_capitalizar(d.nombre))}`;
+  const metodos = d.metodos.map(m => `<tr><td>${esc(m.nombre)}</td><td>${m.facturas}</td><td>$${fmt(m.total)}</td></tr>`).join('');
+  const dias = d.dias.map(x => `<tr><td>${esc(x.fecha.split('-').reverse().join('/'))}</td><td>${x.facturas}</td><td>$${fmt(x.total)}</td><td>$${fmt(x.ganancia)}</td></tr>`).join('');
+  const facturas = d.facturas.map(f => `<tr><td>#${f.numero}</td><td>${esc(_fechaHora(f.fecha))}</td><td>${esc(f.metodo_pago_nombre)}</td><td>$${fmt(f.total)}</td><td>$${fmt(f.ganancia)}</td></tr>`).join('');
+  document.getElementById('registro-body').innerHTML = `<div class="fac-detalle">
+    <p><b>${d.facturas_total}</b> factura(s) · Ingresos <b>$${fmt(d.total)}</b>${d.total_bs ? ` (Bs ${fmtBs(d.total_bs)})` : ''} · Ganancia <b>$${fmt(d.ganancia)}</b></p>
+    <h4><i class="fas fa-credit-card"></i> Ventas por método de pago</h4>
+    <table><thead><tr><th>Método</th><th>Facturas</th><th>Total</th></tr></thead><tbody>${metodos}</tbody></table>
+    <h4><i class="fas fa-calendar-day"></i> Ventas por día</h4>
+    <div class="registro-scroll"><table><thead><tr><th>Fecha</th><th>Facturas</th><th>Ingresos</th><th>Ganancia</th></tr></thead><tbody>${dias}</tbody></table></div>
+    <h4><i class="fas fa-file-invoice"></i> Facturas del mes</h4>
+    <div class="registro-scroll"><table><thead><tr><th>Factura</th><th>Fecha</th><th>Método de pago</th><th>Total</th><th>Ganancia</th></tr></thead><tbody>${facturas}</tbody></table></div>
+  </div>`;
+  document.getElementById('btn-registro-excel').onclick = () => descargarRegistro(mes);
+  document.getElementById('btn-registro-eliminar').onclick = () => { cerrarModal('modal-registro'); eliminarRegistro(mes); };
+  abrirModal('modal-registro');
+}
+// Descarga el registro del mes en Excel
+async function descargarRegistro(mes) {
+  try {
+    const res = await fetchAdmin(`/api/registros-mensuales/${mes}/excel`);
+    if (!res.ok) { const d = await res.json().catch(() => ({})); notificar(d.error || 'No se pudo descargar el registro', 'error'); return; }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement('a'); a.href = url; a.download = `registro_ventas_${mes}.xlsx`;
+    document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    notificar('Registro descargado.', 'success');
+  } catch (e) { notificar('No se pudo descargar el registro', 'error'); }
+}
+// Abre la confirmación para eliminar un registro mensual (pide nombre y observación)
+function eliminarRegistro(mes) {
+  const r = _registros.find(x => x.mes === mes);
+  document.getElementById('reg-elim-resumen').textContent = `Se eliminará el registro de ${r ? r.nombre : mes} y también sus ventas${r ? ` (${r.facturas} facturas, $${fmt(r.total)})` : ''}. El inventario no cambia. Descargue el Excel antes de continuar: esta acción no se puede deshacer y queda anotada en el Registro de cambios.`;
+  document.getElementById('reg-elim-nombre').value = '';
+  document.getElementById('reg-elim-obs').value = '';
+  document.getElementById('modal-eliminar-registro').dataset.mes = mes;
+  abrirModal('modal-eliminar-registro');
+}
+// Elimina el registro del mes (exige nombre y observación)
+async function confirmarEliminarRegistro() {
+  const mes = document.getElementById('modal-eliminar-registro').dataset.mes;
+  const quien = document.getElementById('reg-elim-nombre').value.trim();
+  const obs = document.getElementById('reg-elim-obs').value.trim();
+  if (quien.length < 2) { notificar('Escriba su nombre', 'warning'); return; }
+  if (obs.length < 5) { notificar('Escriba la observación: por qué se elimina (mínimo 5 letras)', 'warning'); return; }
+  try {
+    const res = await fetchAdmin(`/api/registros-mensuales/${mes}`, {method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({modificado_por: quien, observacion: obs})});
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) { notificar(d.error || 'No se pudo eliminar el registro', 'error'); return; }
+    cerrarModal('modal-eliminar-registro');
+    notificar('Registro mensual eliminado. Quedó anotado en el Registro de cambios.', 'success');
+    cargarRegistros(); cargarVentas(); cargarDashboard(); refrescarBadgeCambios();
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+
+// ── FACTURA EN CURSO: se conserva si se recarga la página ──
+const CLAVE_CARRITO = 'detodito_carrito';
+let _carritoListo = false;   // hasta restaurar no se guarda (para no borrar lo guardado con un carrito vacío al abrir)
+// Guarda en este equipo los productos del carrito (solo producto y cantidad; el precio se toma de nuevo al restaurar)
+function guardarCarritoLocal() {
+  if (!_carritoListo) return;
+  try {
+    if (!posCarrito.length) { localStorage.removeItem(CLAVE_CARRITO); return; }
+    localStorage.setItem(CLAVE_CARRITO, JSON.stringify({t: Date.now(), notas: (document.getElementById('pos-notas') || {}).value || '',
+      items: posCarrito.map(i => ({producto_id: i.producto_id, cantidad: i.cantidad}))}));
+  } catch (e) { /* sin almacenamiento: no se conserva */ }
+}
+// Recupera el carrito guardado con los precios y el stock actuales
+function restaurarCarritoLocal() {
+  if (posCarrito.length) return;
+  try {
+    const g = JSON.parse(localStorage.getItem(CLAVE_CARRITO) || 'null');
+    if (!g || !Array.isArray(g.items) || Date.now() - g.t > 24 * 3600 * 1000) { localStorage.removeItem(CLAVE_CARRITO); return; }
+    const items = [];
+    g.items.forEach(i => {
+      const p = posProductosCache.find(x => x.id === i.producto_id);
+      if (!p || !(p.stock > 0) || !(p.precio_venta > 0)) return;
+      items.push({producto_id: p.id, nombre: p.nombre, imagen_url: p.imagen_url, cantidad: Math.min(Number(i.cantidad) || 0, p.stock),
+                  precio_unitario: p.precio_venta, stock_disp: p.stock, unidad: p.unidad || ''});
+    });
+    if (!items.length) { localStorage.removeItem(CLAVE_CARRITO); return; }
+    posCarrito = items;
+    document.getElementById('pos-notas').value = g.notas || '';
+    renderPosCarrito();
+    notificar('Se recuperó la factura que estaba en curso.', 'success');
+  } catch (e) { localStorage.removeItem(CLAVE_CARRITO); }
+}
+// Se ejecuta cuando ya cargaron los productos al abrir la página
+function intentarRestaurarCarrito() { restaurarCarritoLocal(); _carritoListo = true; }
+
+// ── REGISTRO DE CAMBIOS (administrador) ───────────────────
+let _cambios = [];
+// Actualiza el contador de cambios pendientes de revisar del menú
+async function refrescarBadgeCambios() {
+  if (!isAdmin) return;
+  try {
+    const res = await fetch('/api/cambios');
+    if (!res.ok) return;
+    const d = await res.json();
+    const b = document.getElementById('cambios-badge');
+    b.textContent = d.pendientes; b.style.display = d.pendientes ? 'inline-block' : 'none';
+  } catch (e) { /* sin conexión: se conserva el contador */ }
+}
+// Lista los cambios hechos a facturas y productos (por defecto, los pendientes de revisar)
+async function cargarCambios() {
+  if (!isAdmin) return;
+  const estado = document.getElementById('cam-estado').value, entidad = document.getElementById('cam-entidad').value;
+  const cont = document.getElementById('cambios-lista');
+  try {
+    const res = await fetchAdmin(`/api/cambios?estado=${estado}&entidad=${entidad}`);
+    const d = await res.json();
+    if (!res.ok) return;
+    _cambios = d.cambios;
+    const b = document.getElementById('cambios-badge');
+    b.textContent = d.pendientes; b.style.display = d.pendientes ? 'inline-block' : 'none';
+    if (!_cambios.length) { cont.innerHTML = `<div class="pausadas-vacio"><i class="fas fa-circle-check"></i><br>${estado === 'pendiente' ? 'No hay cambios pendientes de revisar' : 'Aún no se ha registrado ningún cambio'}</div>`; return; }
+    const accion = {editar: 'Modificada', anular: 'Anulada', rechazar_solicitud: 'Solicitud rechazada', eliminar_registro: 'Registro eliminado'};
+    cont.innerHTML = _cambios.map(c => `<div class="cambio-card${c.revisado ? ' revisado' : ''}">
+      <div class="cc-top"><div><strong>${esc(c.titulo)}</strong> <span class="estado-pill ${c.entidad === 'producto' ? 'pend' : 'mod'}">${c.entidad === 'producto' ? 'Producto modificado' : (accion[c.accion] || c.accion)}</span>
+        <small>${esc(c.usuario)} · ${esc(_fechaHora(c.fecha))}</small></div>
+        ${c.revisado ? `<small>Revisado el ${esc(_fechaHora(c.fecha_revision))}</small>` : `<button class="btn-primary btn-sm" onclick="aceptarCambio(${c.id})"><i class="fas fa-check"></i> Aceptar</button>`}</div>
+      <p><b>Motivo:</b> ${esc(c.observacion || 'Sin observación')}</p>
+      ${_lineasCambio(c).map(l => `<small>• ${esc(l)}</small>`).join('')}
+    </div>`).join('');
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+// Acepta un cambio: queda como revisado y sale de la lista de pendientes
+async function aceptarCambio(id) {
+  try {
+    const res = await fetchAdmin(`/api/cambios/${id}/revisar`, {method:'PUT'});
+    if (!res.ok) { notificar('No se pudo aceptar el cambio', 'error'); return; }
+    cargarCambios();
+  } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+}
+// Acepta todos los cambios pendientes (respeta el filtro de facturas o productos)
+function aceptarTodosCambios() {
+  const entidad = document.getElementById('cam-entidad').value;
+  confirmarModal('¿Marcar como revisados todos los cambios pendientes?', async () => {
+    try {
+      const res = await fetchAdmin('/api/cambios/revisar-todos', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({entidad})});
+      if (!res.ok) { notificar('No se pudieron aceptar los cambios', 'error'); return; }
+      notificar('Los cambios fueron marcados como revisados.', 'success');
+      cargarCambios();
+    } catch (e) { notificar('Sin conexión con el servidor', 'error'); }
+  });
 }
 
 // ── STOCK BAJO ─────────────────────────────────────────
@@ -2117,7 +2638,7 @@ async function mostrarStockBajo() {
     const res = await fetchAdmin('/api/productos');
     const prods = await res.json();
     const bajos = prods.filter(p => p.stock <= p.stock_minimo);
-    if (!bajos.length) { notificar('¡Todo el stock está bien! ✓', 'success'); return; }
+    if (!bajos.length) { notificar('No hay productos con stock bajo.', 'success'); return; }
     document.getElementById('stock-bajo-lista').innerHTML = bajos.map(p => `
       <div class="stock-bajo-item" style="cursor:pointer" onclick="irAProductoDesdeNotif(${p.id})">
         <img src="${esc(p.imagen_url||'')}" onerror="this.onerror=null;this.src=IMG_PLACEHOLDER" alt="">
@@ -2135,13 +2656,13 @@ async function exportar(fi, ff, formato='excel') {
   const ext = formato === 'pdf' ? 'pdf' : 'xlsx';
   try {
     const res = await fetchAdmin(endpoint, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({fecha_inicio:fi, fecha_fin:ff, tasa_manual:tasaActual||0})});
-    if (!res.ok) { notificar('Error al generar el reporte', 'error'); return; }
+    if (!res.ok) { notificar('No se pudo generar el reporte', 'error'); return; }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = url;
     a.download = `reporte_${_fechaLocal()}.${ext}`;
     a.click(); URL.revokeObjectURL(url);
-    notificar('Reporte descargado ✓', 'success');
+    notificar('Reporte descargado', 'success');
   } catch(e) {}
 }
 // Reporte de hoy
@@ -2152,8 +2673,8 @@ function exportarMes(formato) { const n = new Date(); exportar(_fechaLocal(new D
 function exportarPersonalizado(formato) {
   const fi = document.getElementById('r-fecha-ini').value;
   const ff = document.getElementById('r-fecha-fin').value;
-  if (!fi || !ff) { notificar('Selecciona ambas fechas', 'warning'); return; }
-  if (fi > ff) { notificar('Fecha inicio debe ser menor', 'warning'); return; }
+  if (!fi || !ff) { notificar('Seleccione ambas fechas', 'warning'); return; }
+  if (fi > ff) { notificar('La fecha de inicio debe ser anterior a la fecha final', 'warning'); return; }
   exportar(fi, ff, formato);
 }
 
@@ -2296,7 +2817,7 @@ let _proveedoresCache = [];
 // Abre el formulario de proveedor (nuevo o existente)
 async function abrirModalProveedor(id) {
   document.getElementById('prov-id').value = id || '';
-  document.getElementById('modal-prov-titulo').textContent = id ? 'Editar Proveedor' : 'Nuevo Proveedor';
+  document.getElementById('modal-prov-titulo').textContent = id ? 'Editar proveedor' : 'Nuevo proveedor';
   ['prov-nombre','prov-telefono','prov-rif','prov-direccion','prov-notas'].forEach(i => {
     const el = document.getElementById(i); if (el) el.value = '';
   });
@@ -2323,7 +2844,7 @@ function editarProveedor(id) { abrirModalProveedor(id); }
 async function guardarProveedor() {
   const id = document.getElementById('prov-id').value;
   const nombre = document.getElementById('prov-nombre').value.trim();
-  if (!nombre) { notificar('El nombre es requerido', 'warning'); return; }
+  if (!nombre) { notificar('Ingrese el nombre', 'warning'); return; }
   const body = {
     nombre,
     telefono: document.getElementById('prov-telefono').value.trim(),
@@ -2338,11 +2859,11 @@ async function guardarProveedor() {
     const res = await fetchAdmin(url, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
     const d = await res.json();
     if (!res.ok) { notificar(d.error || 'Error', 'error'); return; }
-    notificar(id ? 'Proveedor actualizado ✓' : 'Proveedor agregado ✓', 'success');
+    notificar(id ? 'Proveedor actualizado' : 'Proveedor agregado', 'success');
     cerrarModal('modal-proveedor');
     cargarProveedores();
     cargarSelectProveedores();
-  } catch(e) { notificar('Error al guardar', 'error'); }
+  } catch(e) { notificar('No se pudo guardar', 'error'); }
 }
 
 // Pide confirmación y elimina (o desactiva) el proveedor
@@ -2355,6 +2876,6 @@ function eliminarProveedor(id, nombre) {
       notificar(d.desactivado ? (d.msg || 'Desactivado (tiene productos)') : `"${nombre}" eliminado`, 'warning');
       cargarProveedores();
       cargarSelectProveedores();
-    } catch(e) { notificar('Error al eliminar', 'error'); }
+    } catch(e) { notificar('No se pudo eliminar', 'error'); }
   });
 }
