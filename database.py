@@ -174,38 +174,6 @@ _TABLAS = [
         tasa DECIMAL(14,4) NULL,
         referencia VARCHAR(100) NOT NULL DEFAULT ''
     ) {_MOTOR}""",
-    # Solicitudes de los trabajadores para modificar una factura (el administrador las atiende)
-    f"""CREATE TABLE IF NOT EXISTS solicitudes_modificacion (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        venta_grupo_id INT NOT NULL,
-        solicitante VARCHAR(80) NOT NULL,
-        tipo VARCHAR(20) NOT NULL DEFAULT 'modificar',
-        motivo VARCHAR(500) NOT NULL,
-        estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
-        fecha_solicitud DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        resuelto_por VARCHAR(80) NULL,
-        nota_resolucion VARCHAR(500) NULL,
-        fecha_resolucion DATETIME NULL
-    ) {_MOTOR}""",
-    # Registro de cambios: quién modificó o anuló una factura o un producto, cuándo y por qué
-    f"""CREATE TABLE IF NOT EXISTS auditoria (
-        id INT AUTO_INCREMENT PRIMARY KEY,
-        fecha DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-        entidad VARCHAR(20) NOT NULL,
-        entidad_id INT NOT NULL,
-        accion VARCHAR(30) NOT NULL,
-        usuario VARCHAR(80) NOT NULL,
-        observacion VARCHAR(500) NULL,
-        detalle TEXT NULL,
-        revisado TINYINT NOT NULL DEFAULT 0,
-        fecha_revision DATETIME NULL
-    ) {_MOTOR}""",
-    # Tasa del dólar de cada día (para que un reporte de una fecha use la tasa de ESA fecha)
-    f"""CREATE TABLE IF NOT EXISTS tasas_dia (
-        fecha DATE NOT NULL PRIMARY KEY,
-        tasa DECIMAL(14,4) NOT NULL,
-        fuente VARCHAR(30) NOT NULL DEFAULT ''
-    ) {_MOTOR}""",
     # Facturas en pausa: carritos guardados para retomarlos después
     f"""CREATE TABLE IF NOT EXISTS facturas_pausadas (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -228,8 +196,6 @@ _REQUERIDAS = {
 
 # Columnas que pueden faltar en bases de datos de versiones anteriores (se agregan solas)
 _OPCIONALES = {
-    'solicitudes_modificacion': {'tipo': "VARCHAR(20) NOT NULL DEFAULT 'modificar'"},
-    'auditoria': {'revisado': 'TINYINT NOT NULL DEFAULT 0', 'fecha_revision': 'DATETIME NULL'},
     'productos': {
         'descripcion': 'TEXT NULL',
         'stock_maximo': 'INT NOT NULL DEFAULT 0',
@@ -296,8 +262,6 @@ _INDICES = [
     ('ventas', 'idx_ventas_producto', 'producto_id'),
     ('pagos_venta', 'idx_pagos_grupo', 'venta_grupo_id'),
     ('pagos_venta', 'idx_pagos_metodo', 'metodo_pago_id'),
-    ('solicitudes_modificacion', 'idx_solicitudes_venta', 'venta_grupo_id'),
-    ('auditoria', 'idx_auditoria_entidad', 'entidad, entidad_id'),
 ]
 
 
@@ -494,18 +458,8 @@ def rellenar_pagos(db):
                        (gid, mid, moneda, monto, monto if moneda == 'USD' else None, None, ref))
 
 
-def _sembrar_tasas_dia(db):
-    """Rellena tasas_dia con las tasas que las ventas ya guardaron (una por fecha)."""
-    filas = db.execute("SELECT DATE(fecha) AS dia, MAX(tasa_bs) AS tasa FROM ventas "
-                       "WHERE tasa_bs IS NOT NULL GROUP BY DATE(fecha)").fetchall()
-    for f in filas:
-        if f['dia'] and not db.execute("SELECT 1 FROM tasas_dia WHERE fecha = ?", (str(f['dia']),)).fetchone():
-            db.execute("INSERT INTO tasas_dia (fecha, tasa, fuente) VALUES (?, ?, 'ventas')", (str(f['dia']), f['tasa']))
-
-
 def _sembrar_datos(db):
-    """Contador de facturas, tasas por día y métodos de pago iniciales."""
-    _sembrar_tasas_dia(db)
+    """Contador de facturas y métodos de pago iniciales."""
     mx = int(_como_float(db.execute("SELECT COALESCE(MAX(venta_grupo_id), 0) FROM ventas").fetchone()[0]))
     fila = db.execute("SELECT valor FROM configuracion WHERE clave = 'seq_venta_grupo'").fetchone()
     if fila is None:
