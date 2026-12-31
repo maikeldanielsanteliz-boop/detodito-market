@@ -7,29 +7,32 @@
 <script>
   (function(){ try { document.documentElement.setAttribute('data-theme', localStorage.getItem('detodito_tema') || 'dark'); } catch(e) {} })();
 </script>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
 <body>
 
 <!-- Menú lateral: navegación, tasa del dólar y calculadora -->
+<div class="sidebar-overlay" id="sidebar-overlay" onclick="cerrarMenu()"></div>
 <aside class="sidebar" id="sidebar">
   <div class="sidebar-logo">
-    <div class="logo-icon">🛒</div>
+    <div class="logo-icon"><i class="fas fa-store"></i></div>
     <div class="logo-text"><span class="logo-main">DE TODITO</span><span class="logo-sub">MARKET MyF, C.A</span></div>
   </div>
 
   <nav class="sidebar-nav">
-    <div class="nav-section-label">VENTAS</div>
+    <div class="nav-section-label">Ventas</div>
     <a href="#" class="nav-item active" data-page="facturacion"><i class="fas fa-cash-register"></i><span>Facturación</span><div class="nav-indicator"></div></a>
-    <div class="nav-section-label">ADMINISTRACIÓN</div>
-    <a href="#" class="nav-item nav-admin" data-page="dashboard"><i class="fas fa-chart-pie"></i><span>Dashboard</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
-    <a href="#" class="nav-item nav-admin" data-page="inventario"><i class="fas fa-boxes-stacked"></i><span>Inventario</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
-    <a href="#" class="nav-item nav-admin" data-page="ventas"><i class="fas fa-receipt"></i><span>Historial Ventas</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
-    <a href="#" class="nav-item nav-admin" data-page="metodos-pago"><i class="fas fa-credit-card"></i><span>Métodos de Pago</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
-    <a href="#" class="nav-item nav-admin" data-page="proveedores"><i class="fas fa-truck"></i><span>Proveedores</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
-    <a href="#" class="nav-item nav-admin" data-page="reportes"><i class="fas fa-file-excel"></i><span>Exportar</span><i class="fas fa-lock nav-lock"></i><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item" data-page="facturas"><i class="fas fa-file-invoice"></i><span>Facturas</span><div class="nav-indicator"></div></a>
+    <div class="nav-section-label nav-admin">Administración</div>
+    <a href="#" class="nav-item nav-admin" data-page="dashboard"><i class="fas fa-chart-pie"></i><span>Dashboard</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="inventario"><i class="fas fa-boxes-stacked"></i><span>Inventario</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="ventas"><i class="fas fa-receipt"></i><span>Historial de ventas</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="solicitudes"><i class="fas fa-inbox"></i><span>Solicitudes</span><span class="badge-pausa" id="solicitudes-badge" style="display:none">0</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="cambios"><i class="fas fa-clock-rotate-left"></i><span>Cambios</span><span class="badge-pausa" id="cambios-badge" style="display:none">0</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="metodos-pago"><i class="fas fa-credit-card"></i><span>Métodos de pago</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="proveedores"><i class="fas fa-truck"></i><span>Proveedores</span><div class="nav-indicator"></div></a>
+    <a href="#" class="nav-item nav-admin" data-page="reportes"><i class="fas fa-file-excel"></i><span>Exportar</span><div class="nav-indicator"></div></a>
   </nav>
 
   <div class="conversor-widget">
@@ -54,7 +57,7 @@
 <main class="main-content">
   <!-- Barra superior: título, búsqueda y sesión -->
   <header class="topbar">
-    <button class="topbar-toggle" onclick="toggleSidebar()"><i class="fas fa-bars"></i></button>
+    <button class="topbar-toggle" onclick="toggleSidebar()" title="Abrir el menú" aria-label="Abrir el menú"><i class="fas fa-bars"></i><span>Menú</span></button>
     <div class="topbar-title" id="topbar-title">Facturación</div>
     <div class="topbar-actions">
       <button onclick="actualizarTodo()" title="Actualizar" style="background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:8px 12px;color:var(--ts);cursor:pointer;margin-right:8px"><i class="fas fa-sync-alt"></i></button>
@@ -71,13 +74,13 @@
     </div>
     <div class="pos-layout">
       <div class="pos-scan-box">
-        <label><i class="fas fa-barcode"></i> Código de Barras
+        <label><i class="fas fa-barcode"></i> Código de barras
           <button type="button" class="btn-help-scan" onclick="abrirModal('modal-como-escanear')"><i class="fas fa-circle-question"></i> ¿Cómo escaneo?</button>
         </label>
         <div class="barcode-input-row">
-          <input type="text" id="pos-barcode-input" placeholder="Pasa la pistola lectora aquí o escribe el código + Enter" autocomplete="off">
+          <input type="text" id="pos-barcode-input" placeholder="Pase la pistola lectora aquí o escriba el código + Enter" autocomplete="off">
         </div>
-        <div class="pos-scan-hint">Pistola lector USB, o escribe el código a mano y presiona Enter</div>
+        <div class="pos-scan-hint">Pistola lector USB, o escriba el código a mano y presiona Enter</div>
       </div>
       <div class="pos-search-box">
         <label><i class="fas fa-search"></i> Buscar producto por nombre</label>
@@ -88,8 +91,8 @@
 
     <div class="carrito-tabla-wrap" style="margin-top:16px">
       <table class="carrito-tabla">
-        <thead><tr><th>Producto</th><th>Cant.</th><th>Precio $</th><th>Subtotal $</th><th>Subtotal Bs</th><th></th></tr></thead>
-        <tbody id="pos-carrito-tbody"><tr id="pos-empty-row"><td colspan="6" class="carrito-vacio"><i class="fas fa-barcode"></i>Escanea o busca un producto para comenzar la venta</td></tr></tbody>
+        <thead><tr><th>Producto</th><th>Cant.</th><th>Precio $</th><th>Subtotal $</th><th>Subtotal en Bs</th><th></th></tr></thead>
+        <tbody id="pos-carrito-tbody"><tr id="pos-empty-row"><td colspan="6" class="carrito-vacio"><i class="fas fa-barcode"></i>Escanee o busque un producto para comenzar la venta</td></tr></tbody>
       </table>
     </div>
     <div class="carrito-total" id="pos-total-box" style="display:none">
@@ -149,10 +152,10 @@
 
   <!-- INVENTARIO: tarjetas de productos con filtros -->
   <div id="page-inventario" class="page">
-    <div class="page-header"><div><h2>Inventario</h2><p class="page-subtitle">Gestiona todos tus productos</p></div>
+    <div class="page-header"><div><h2>Inventario</h2><p class="page-subtitle">Gestiona todos sus productos</p></div>
       <div class="page-header-acciones">
         <button class="btn-secondary" id="btn-revisar-datos" onclick="abrirRevision()" title="Productos con precio en 0, nombres repetidos, stock raro..."><i class="fas fa-clipboard-check"></i> Revisar datos <span class="badge-pausa" id="revision-badge" style="display:none">0</span></button>
-        <button class="btn-primary" onclick="abrirModalProducto()"><i class="fas fa-plus"></i> Nuevo Producto</button>
+        <button class="btn-primary" onclick="abrirModalProducto()"><i class="fas fa-plus"></i> Nuevo producto</button>
       </div></div>
     <div class="filtros-bar">
       <div class="filtro-search"><i class="fas fa-search"></i><input type="text" id="inv-search" placeholder="Buscar..." oninput="filtrarInventario()"></div>
@@ -164,7 +167,7 @@
 
   <!-- VENTAS: historial agrupado por factura -->
   <div id="page-ventas" class="page">
-    <div class="page-header"><div><h2>Historial de Ventas</h2><p class="page-subtitle">Consulta, edita o anula ventas pasadas</p></div>
+    <div class="page-header"><div><h2>Historial de ventas</h2><p class="page-subtitle">Ventas del mes en curso. Al comenzar cada mes, las ventas del mes anterior quedan guardadas en el registro mensual.</p></div>
       <button class="btn-primary" onclick="irAFacturacion()"><i class="fas fa-cash-register"></i> Ir a Facturación</button></div>
     <div class="filtros-bar">
       <div class="filtro-fecha"><label>Desde:</label><input type="date" id="v-fecha-ini"></div>
@@ -172,35 +175,81 @@
       <button class="btn-secondary" onclick="cargarVentas()"><i class="fas fa-filter"></i> Filtrar</button>
       <button class="btn-secondary" onclick="limpiarFiltrosVentas()"><i class="fas fa-times"></i> Limpiar</button>
     </div>
+    <div class="registros-box">
+      <h3><i class="fas fa-box-archive"></i> Registros mensuales</h3>
+      <p>Cada mes anterior queda guardado aquí. Puede consultarlo, descargarlo en Excel (cada venta con sus productos y pagos) o eliminarlo.</p>
+      <div id="registros-lista"></div>
+    </div>
     <div class="ventas-stats" id="ventas-stats"></div>
     <div id="ventas-lista"></div>
   </div>
 
+  <!-- FACTURAS: consulta para el trabajador (sin costos) y solicitud de modificación -->
+  <div id="page-facturas" class="page">
+    <div class="page-header"><div><h2>Facturas</h2><p class="page-subtitle">Busque una factura por su número, consulte el detalle y, si hay un error o la compra no se concretó, solicite su modificación o anulación.</p></div></div>
+    <div class="filtros-bar">
+      <div class="filtro-fecha"><label>N° de factura:</label><input type="number" id="fac-numero" min="1" step="1" placeholder="Ej: 125" oninput="filtrarFacturasDebounce()"></div>
+      <div class="filtro-fecha"><label>Desde:</label><input type="date" id="fac-fecha-ini"></div>
+      <div class="filtro-fecha"><label>Hasta:</label><input type="date" id="fac-fecha-fin"></div>
+      <button class="btn-secondary" onclick="cargarFacturas()"><i class="fas fa-filter"></i> Buscar</button>
+      <button class="btn-secondary" onclick="limpiarFiltrosFacturas()"><i class="fas fa-times"></i> Limpiar</button>
+    </div>
+    <div id="facturas-lista"></div>
+  </div>
+
+  <!-- SOLICITUDES: facturas que los trabajadores piden corregir (administrador) -->
+  <div id="page-solicitudes" class="page">
+    <div class="page-header"><div><h2>Solicitudes de modificación</h2><p class="page-subtitle">Facturas que los trabajadores piden corregir. Al modificarlas escribes su nombre y una observación</p></div>
+      <div class="page-header-acciones"><select id="sol-filtro" onchange="cargarSolicitudes()"><option value="pendiente">Solo pendientes</option><option value="todas">Todas</option></select></div></div>
+    <div id="solicitudes-lista"></div>
+  </div>
+
+  <!-- CAMBIOS: registro de modificaciones de facturas y productos (administrador) -->
+  <div id="page-cambios" class="page">
+    <div class="page-header"><div><h2>Registro de cambios</h2><p class="page-subtitle">Modificaciones hechas a facturas y productos: quién las realizó, cuándo y por qué. Presione Aceptar para marcar un cambio como revisado.</p></div>
+      <div class="page-header-acciones">
+        <select id="cam-estado" onchange="cargarCambios()"><option value="pendiente">Pendientes de revisar</option><option value="todos">Todos</option></select>
+        <select id="cam-entidad" onchange="cargarCambios()"><option value="todas">Facturas y productos</option><option value="factura">Solo facturas</option><option value="producto">Solo productos</option></select>
+        <button class="btn-secondary" onclick="aceptarTodosCambios()"><i class="fas fa-check-double"></i> Aceptar todos</button>
+      </div></div>
+    <div id="cambios-lista"></div>
+  </div>
+
   <!-- MÉTODOS DE PAGO: administración -->
   <div id="page-metodos-pago" class="page">
-    <div class="page-header"><div><h2>Métodos de Pago</h2><p class="page-subtitle">Para "Pago Móvil", configura aquí TUS datos (cédula, banco, teléfono) — se los das al cliente, no se piden en cada venta</p></div>
-      <button class="btn-primary" onclick="abrirModalMetodoPago()"><i class="fas fa-plus"></i> Nuevo Método</button></div>
+    <div class="page-header"><div><h2>Métodos de pago</h2><p class="page-subtitle">Administre las formas de pago. En Pago Móvil registre los datos de la tienda (cédula, banco y teléfono) para mostrarlos al cliente al cobrar.</p></div>
+      <button class="btn-primary" onclick="abrirModalMetodoPago()"><i class="fas fa-plus"></i> Nuevo método</button></div>
     <div id="metodos-pago-lista" class="metodos-pago-grid"></div>
   </div>
 
   <!-- PROVEEDORES: administración -->
   <div id="page-proveedores" class="page">
     <div class="page-header"><div><h2>Proveedores</h2><p class="page-subtitle">A quién le compras — nombre, teléfono y datos de contacto</p></div>
-      <button class="btn-primary" onclick="abrirModalProveedor()"><i class="fas fa-plus"></i> Nuevo Proveedor</button></div>
+      <button class="btn-primary" onclick="abrirModalProveedor()"><i class="fas fa-plus"></i> Nuevo proveedor</button></div>
     <div id="proveedores-lista" class="metodos-pago-grid"></div>
   </div>
 
   <!-- REPORTES: exportar a Excel o PDF -->
   <div id="page-reportes" class="page">
-    <div class="page-header"><div><h2>Exportar Reportes</h2><p class="page-subtitle">Excel detallado o PDF resumen — precios en $ y Bs</p></div></div>
+    <div class="page-header"><div><h2>Exportar reportes</h2><p class="page-subtitle">Excel detallado o PDF resumen — precios en $ y Bs</p></div></div>
     <div class="reportes-grid">
-      <div class="reporte-card"><div class="reporte-icon"><i class="fas fa-calendar-day"></i></div><h3>Reporte Diario</h3><p>Ventas e inventario de hoy</p>
+      <div class="reporte-card"><div class="reporte-icon"><i class="fas fa-calendar-day"></i></div><h3>Reporte diario</h3><p>Ventas e inventario de hoy</p>
         <div class="reporte-btn-row"><button class="btn-primary btn-sm" onclick="exportarHoy('excel')"><i class="fas fa-file-excel"></i> Excel</button><button class="btn-secondary btn-sm" onclick="exportarHoy('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
-      <div class="reporte-card"><div class="reporte-icon"><i class="fas fa-calendar-week"></i></div><h3>Reporte Mensual</h3><p>Análisis del mes en curso</p>
+      <div class="reporte-card"><div class="reporte-icon"><i class="fas fa-calendar-week"></i></div><h3>Reporte mensual</h3><p>Análisis del mes en curso</p>
         <div class="reporte-btn-row"><button class="btn-primary btn-sm" onclick="exportarMes('excel')"><i class="fas fa-file-excel"></i> Excel</button><button class="btn-secondary btn-sm" onclick="exportarMes('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
-      <div class="reporte-card featured"><div class="reporte-icon"><i class="fas fa-sliders"></i></div><h3>Rango Personalizado</h3><p>Define tu propio período</p>
+      <div class="reporte-card featured"><div class="reporte-icon"><i class="fas fa-sliders"></i></div><h3>Rango personalizado</h3><p>Defina su propio período</p>
         <div class="reporte-fechas"><div><label>Inicio</label><input type="date" id="r-fecha-ini"></div><div><label>Fin</label><input type="date" id="r-fecha-fin"></div></div>
         <div class="reporte-btn-row" style="width:100%"><button class="btn-accent" onclick="exportarPersonalizado('excel')"><i class="fas fa-file-excel"></i> Excel</button><button class="btn-accent btn-accent-alt" onclick="exportarPersonalizado('pdf')"><i class="fas fa-file-pdf"></i> PDF</button></div></div>
+    </div>
+    <div class="tasas-dia-box">
+      <h3><i class="fas fa-dollar-sign"></i> Tasa de cambio por fecha</h3>
+      <p>Registre la tasa de cada día para que los reportes expresen los bolívares con la tasa vigente en esa fecha. Utilícelo para completar los días anteriores que no quedaron registrados.</p>
+      <div class="tasas-dia-form">
+        <div><label>Fecha</label><input type="date" id="td-fecha"></div>
+        <div><label>Tasa (Bs por $1)</label><input type="number" id="td-tasa" min="0" step="0.01" placeholder="Ej: 52.37"></div>
+        <button class="btn-primary" onclick="guardarTasaDia()"><i class="fas fa-save"></i> Guardar tasa</button>
+      </div>
+      <div id="tasas-dia-lista"></div>
     </div>
   </div>
 </main>
@@ -208,12 +257,12 @@
 <!-- MODAL CONFIGURAR CONTRASEÑA INICIAL -->
 <div class="modal-overlay" id="modal-configurar-password">
   <div class="modal modal-sm">
-    <div class="modal-header"><h3><i class="fas fa-shield-halved"></i> Configura tu Contraseña</h3>
+    <div class="modal-header"><h3><i class="fas fa-shield-halved"></i> Configura su Contraseña</h3>
       <button class="modal-close" onclick="cerrarModal('modal-configurar-password')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
-      <p style="font-size:12.5px;color:var(--ts);margin-bottom:12px">Esta será tu contraseña para entrar a Administración. Elige una segura — tú la escribes, el sistema no te deja continuar si no cumple:</p>
-      <div class="form-group"><label>Nueva Contraseña</label><input type="password" id="setup-password-input" oninput="actualizarReglasPassword(this.value,'setup')" placeholder="Mínimo 8 caracteres"></div>
-      <div class="form-group"><label>Confirmar Contraseña</label><input type="password" id="setup-password-confirm"></div>
+      <p style="font-size:12.5px;color:var(--ts);margin-bottom:12px">Esta será su contraseña para entrar a Administración. Elija una segura — tú la escribes, el sistema no te deja continuar si no cumple:</p>
+      <div class="form-group"><label>Nueva contraseña</label><input type="password" id="setup-password-input" oninput="actualizarReglasPassword(this.value,'setup')" placeholder="Mínimo 8 caracteres"></div>
+      <div class="form-group"><label>Confirmar contraseña</label><input type="password" id="setup-password-confirm"></div>
       <div class="password-reglas">
         <div class="regla" id="setup-regla-largo"><i class="fas fa-circle"></i> Al menos 8 caracteres</div>
         <div class="regla" id="setup-regla-mayuscula"><i class="fas fa-circle"></i> Una letra mayúscula</div>
@@ -240,8 +289,8 @@
   <div class="modal modal-sm">
     <div class="modal-header"><h3><i class="fas fa-key"></i> Cambiar Contraseña</h3><button class="modal-close" onclick="cerrarModal('modal-cambiar-password')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
-      <div class="form-group"><label>Contraseña Actual</label><input type="password" id="cp-actual"></div>
-      <div class="form-group"><label>Nueva Contraseña</label><input type="password" id="cp-nueva" oninput="actualizarReglasPassword(this.value,'cp')"></div>
+      <div class="form-group"><label>Contraseña actual</label><input type="password" id="cp-actual"></div>
+      <div class="form-group"><label>Nueva contraseña</label><input type="password" id="cp-nueva" oninput="actualizarReglasPassword(this.value,'cp')"></div>
       <div class="password-reglas">
         <div class="regla" id="cp-regla-largo"><i class="fas fa-circle"></i> Al menos 8 caracteres</div>
         <div class="regla" id="cp-regla-mayuscula"><i class="fas fa-circle"></i> Una letra mayúscula</div>
@@ -257,7 +306,7 @@
 <!-- MODAL PRODUCTO -->
 <div class="modal-overlay" id="modal-producto">
   <div class="modal">
-    <div class="modal-header"><h3 id="modal-prod-titulo">Nuevo Producto</h3><button class="modal-close" onclick="cerrarModal('modal-producto')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3 id="modal-prod-titulo">Nuevo producto</h3><button class="modal-close" onclick="cerrarModal('modal-producto')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
       <input type="hidden" id="prod-id">
       <div class="form-imagen-section">
@@ -280,12 +329,12 @@
       <div class="form-grid">
         <div class="form-group span2"><label>Nombre del Producto *</label><input type="text" id="prod-nombre" placeholder="Ej: Papel de Baño, Azúcar..."></div>
         <div class="form-group span2">
-          <label><i class="fas fa-barcode"></i> Código de Barras (opcional)</label>
+          <label><i class="fas fa-barcode"></i> Código de barras (opcional)</label>
           <div class="barcode-input-row">
-            <input type="text" id="prod-codigo-barras" placeholder="Escanea con la pistola o escríbelo aquí" autocomplete="off">
+            <input type="text" id="prod-codigo-barras" placeholder="Escanee con la pistola o escríbelo aquí" autocomplete="off">
             <button type="button" class="btn-secondary btn-sm" id="btn-buscar-info-codigo" onclick="buscarInfoPorCodigo()"><i class="fas fa-magnifying-glass"></i> Buscar info</button>
           </div>
-          <div class="precio-bs-hint" style="color:var(--tm)">Intenta autocompletar nombre y foto usando una base pública de códigos</div>
+          <div class="precio-bs-hint" style="color:var(--tm)">Intente autocompletar nombre y foto usando una base pública de códigos</div>
         </div>
         <div class="form-group"><label>Categoría</label><input type="text" id="prod-categoria" placeholder="Ej: Charcutería, Abarrotes..." list="lista-categorias" oninput="onCategoriaChange()"><datalist id="lista-categorias"></datalist></div>
         <div class="form-group"><label>Tipo de medida *</label>
@@ -302,9 +351,9 @@
         <div class="form-group"><label>Proveedor</label>
           <select id="prod-proveedor"><option value="">— Sin proveedor —</option></select>
         </div>
-        <div class="form-group"><label>Precio Compra ($)</label><input type="number" id="prod-precio-compra" placeholder="0.00" step="0.01" min="0" oninput="actualizarHintsBs()"><div class="precio-bs-hint" id="hint-compra"></div></div>
-        <div class="form-group"><label>Precio Venta ($)</label><input type="number" id="prod-precio-venta" placeholder="0.00" step="0.01" min="0" oninput="actualizarHintsBs()"><div class="precio-bs-hint" id="hint-venta"></div></div>
-        <div class="form-group" id="grupo-stock-simple"><label>Stock Actual</label><input type="number" id="prod-stock" placeholder="0" min="0" step="0.01"></div>
+        <div class="form-group"><label>Precio de compra ($)</label><input type="number" id="prod-precio-compra" placeholder="0.00" step="0.01" min="0" oninput="actualizarHintsBs()"><div class="precio-bs-hint" id="hint-compra"></div></div>
+        <div class="form-group"><label>Precio de venta ($)</label><input type="number" id="prod-precio-venta" placeholder="0.00" step="0.01" min="0" oninput="actualizarHintsBs()"><div class="precio-bs-hint" id="hint-venta"></div></div>
+        <div class="form-group" id="grupo-stock-simple"><label>Stock actual</label><input type="number" id="prod-stock" placeholder="0" min="0" step="0.01"></div>
         <div class="form-group span2" id="grupo-stock-peso" style="display:none">
           <label>Stock en peso</label>
           <div style="display:flex;gap:10px">
@@ -313,9 +362,14 @@
           </div>
           <div class="precio-bs-hint" id="hint-stock-peso">Total: 0 kg</div>
         </div>
-        <div class="form-group"><label>Stock Mínimo</label><input type="number" id="prod-stock-min" placeholder="5" min="0"></div>
-        <div class="form-group"><label>Stock Máximo</label><input type="number" id="prod-stock-max" placeholder="0 = sin límite" min="0" title="0 = sin límite de máximo"></div>
+        <div class="form-group"><label>Stock mínimo</label><input type="number" id="prod-stock-min" placeholder="5" min="0"></div>
+        <div class="form-group"><label>Stock máximo</label><input type="number" id="prod-stock-max" placeholder="0 = sin límite" min="0" title="0 = sin límite de máximo"></div>
         <div class="form-group span2"><label>Descripción</label><textarea id="prod-descripcion" rows="2" placeholder="Descripción opcional..."></textarea></div>
+      </div>
+      <div class="obs-box" id="grupo-auditoria-prod" style="display:none">
+        <div class="form-group"><label><i class="fas fa-user-pen"></i> Modificado por (su nombre) *</label><input type="text" id="prod-modificado-por" maxlength="80" placeholder="Quién hace el cambio" autocomplete="off"></div>
+        <div class="form-group"><label><i class="fas fa-comment-dots"></i> Observación <span id="prod-obs-req" style="color:var(--orange)"></span></label><textarea id="prod-observacion" rows="2" maxlength="500" placeholder="Ej: se cambió porque se rellenó el stock"></textarea></div>
+        <div id="prod-historial"></div>
       </div>
     </div>
     <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-producto')">Cancelar</button><button class="btn-primary" onclick="guardarProducto()"><i class="fas fa-save"></i> Guardar</button></div>
@@ -326,7 +380,7 @@
 <!-- MODAL PROVEEDOR -->
 <div class="modal-overlay" id="modal-proveedor">
   <div class="modal">
-    <div class="modal-header"><h3 id="modal-prov-titulo">Nuevo Proveedor</h3><button class="modal-close" onclick="cerrarModal('modal-proveedor')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3 id="modal-prov-titulo">Nuevo proveedor</h3><button class="modal-close" onclick="cerrarModal('modal-proveedor')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
       <input type="hidden" id="prov-id">
       <div class="form-group"><label>Nombre *</label><input type="text" id="prov-nombre" placeholder="Ej: Distribuidora Los Andes"></div>
@@ -341,17 +395,21 @@
 <!-- MODAL EDITAR VENTA -->
 <div class="modal-overlay" id="modal-editar-venta">
   <div class="modal modal-lg">
-    <div class="modal-header"><h3 id="modal-editar-titulo">Editar Venta</h3><button class="modal-close" onclick="cerrarModal('modal-editar-venta')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3 id="modal-editar-titulo">Editar factura</h3><button class="modal-close" onclick="cerrarModal('modal-editar-venta')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
       <input type="hidden" id="edit-grupo-id">
-      <p style="color:var(--ts);font-size:12px;margin-bottom:12px"><i class="fas fa-info-circle"></i> Cambia cantidad, precio, o quita un producto con el ✕. Para eliminar toda la venta, usa la basura en la lista.</p>
+      <p style="color:var(--ts);font-size:12px;margin-bottom:12px"><i class="fas fa-info-circle"></i> Modifique la cantidad o el precio, o quite un producto con el botón de eliminar. Para anular toda la factura utilice la opción de anular del historial.</p>
       <div class="carrito-tabla-wrap">
-        <table class="carrito-tabla"><thead><tr><th>Producto</th><th>Cantidad</th><th>Precio $</th><th>Subtotal $</th><th>Subtotal Bs</th><th></th></tr></thead><tbody id="edit-tbody"></tbody></table>
+        <table class="carrito-tabla"><thead><tr><th>Producto</th><th>Cantidad</th><th>Precio $</th><th>Subtotal $</th><th>Subtotal en Bs</th><th></th></tr></thead><tbody id="edit-tbody"></tbody></table>
       </div>
       <div class="carrito-total" id="edit-total-box" style="display:none;margin-top:10px"><div class="carrito-total-usd" id="edit-total-usd"></div><div class="carrito-total-bs" id="edit-total-bs"></div></div>
       <div class="pausa-ayuda" id="edit-pagos-nota" style="display:none;margin-top:12px"></div>
-      <div class="form-group" style="margin-top:12px"><label><i class="fas fa-credit-card"></i> Método de Pago</label><select id="edit-metodo-pago" onchange="toggleEditMetodoExtra()"></select></div>
+      <div class="form-group" style="margin-top:12px"><label><i class="fas fa-credit-card"></i> Método de pago</label><select id="edit-metodo-pago" onchange="toggleEditMetodoExtra()"></select></div>
       <div class="form-group" id="edit-referencia-wrap" style="margin-top:10px"><label>Referencia</label><input type="text" id="edit-pago-referencia" placeholder="Número de referencia"></div>
+      <div class="obs-box">
+        <div class="form-group"><label><i class="fas fa-user-pen"></i> Modificado por (su nombre) *</label><input type="text" id="edit-modificado-por" maxlength="80" placeholder="Quién hace el cambio" autocomplete="off"></div>
+        <div class="form-group"><label><i class="fas fa-comment-dots"></i> Observación: ¿por qué se modifica esta factura? *</label><textarea id="edit-observacion" rows="3" maxlength="500" placeholder="Ej: el trabajador cobró una unidad de más"></textarea></div>
+      </div>
     </div>
     <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-editar-venta')">Cancelar</button><button class="btn-primary" onclick="guardarEdicionVenta()"><i class="fas fa-save"></i> Guardar Cambios</button></div>
   </div>
@@ -360,16 +418,16 @@
 <!-- MODAL MÉTODO DE PAGO -->
 <div class="modal-overlay" id="modal-metodo-pago">
   <div class="modal modal-sm">
-    <div class="modal-header"><h3 id="modal-metodo-titulo">Nuevo Método de Pago</h3><button class="modal-close" onclick="cerrarModal('modal-metodo-pago')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3 id="modal-metodo-titulo">Nuevo método de pago</h3><button class="modal-close" onclick="cerrarModal('modal-metodo-pago')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
       <input type="hidden" id="metodo-id">
       <div class="form-group"><label>Nombre</label><input type="text" id="metodo-nombre" placeholder="Ej: Zelle, Transferencia..."></div>
       <div class="metodo-checkbox-row"><input type="checkbox" id="metodo-requiere-moviles" onchange="toggleMetodoDatosFijos()"><label for="metodo-requiere-moviles">Requiere referencia del cliente (como Pago Móvil)</label></div>
       <div id="metodo-datos-fijos" style="display:none">
-        <p class="metodo-datos-hint">Tus propios datos — se los das al cliente para que te transfiera. Se guardan aquí una sola vez:</p>
-        <div class="form-group"><label>Tu Cédula</label><input type="text" id="metodo-datos-cedula" placeholder="V-12345678"></div>
-        <div class="form-group"><label>Tu Banco</label><input type="text" id="metodo-datos-banco" placeholder="Ej: Banesco"></div>
-        <div class="form-group"><label>Tu Teléfono</label><input type="text" id="metodo-datos-telefono" placeholder="0412-1234567"></div>
+        <p class="metodo-datos-hint">Datos de la tienda para recibir pagos móviles. Se muestran al cliente al cobrar con este método.</p>
+        <div class="form-group"><label>Su cédula</label><input type="text" id="metodo-datos-cedula" placeholder="V-12345678"></div>
+        <div class="form-group"><label>Su banco</label><input type="text" id="metodo-datos-banco" placeholder="Ej: Banesco"></div>
+        <div class="form-group"><label>Su teléfono</label><input type="text" id="metodo-datos-telefono" placeholder="0412-1234567"></div>
       </div>
     </div>
     <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-metodo-pago')">Cancelar</button><button class="btn-primary" onclick="guardarMetodoPago()"><i class="fas fa-save"></i> Guardar</button></div>
@@ -379,7 +437,7 @@
 <!-- MODAL TASA -->
 <div class="modal-overlay" id="modal-tasa">
   <div class="modal modal-sm">
-    <div class="modal-header"><h3>Tasa del Dólar</h3><button class="modal-close" onclick="cerrarModal('modal-tasa')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3>Tasa del dólar</h3><button class="modal-close" onclick="cerrarModal('modal-tasa')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body"><p style="color:var(--ts);font-size:13px;margin-bottom:12px">¿Cuántos bolívares equivalen a 1 dólar hoy?</p><div class="form-group"><label>1 USD = ___ Bs</label><input type="number" id="tasa-manual-input" placeholder="Ej: 36.50" step="0.01" min="0"></div></div>
     <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-tasa')">Cancelar</button><button class="btn-primary" onclick="guardarTasaManual()"><i class="fas fa-check"></i> Aplicar</button></div>
   </div>
@@ -393,10 +451,10 @@
       <div class="pasos-escaneo">
         <div class="paso-escaneo"><div class="paso-num">1</div><div class="paso-texto"><strong>Conecta la pistola lectora</strong> al puerto USB de esta PC (funciona como un teclado, no necesita instalar nada)</div></div>
         <div class="paso-escaneo"><div class="paso-num">2</div><div class="paso-texto">En <strong>Facturación</strong> basta con abrir la pantalla: no hace falta hacer clic en ningún campo</div></div>
-        <div class="paso-escaneo"><div class="paso-num">3</div><div class="paso-texto">Apunta al código y dispara: el producto se agrega al carrito solo</div></div>
-        <div class="paso-escaneo"><div class="paso-num">4</div><div class="paso-texto">Para <strong>registrar un producto nuevo</strong>, haz clic en el cuadro "Código de Barras" del formulario y escanea ahí</div></div>
+        <div class="paso-escaneo"><div class="paso-num">3</div><div class="paso-texto">Apunte al código y dispare: el producto se agrega al carrito automáticamente</div></div>
+        <div class="paso-escaneo"><div class="paso-num">4</div><div class="paso-texto">Para <strong>registrar un producto nuevo</strong>, haz clic en el cuadro "Código de barras" del formulario y escanea ahí</div></div>
       </div>
-      <div class="alt-sin-app"><i class="fas fa-keyboard"></i><span><strong>A mano:</strong> escribe el número bajo las rayas del código y presiona Enter.</span></div>
+      <div class="alt-sin-app"><i class="fas fa-keyboard"></i><span><strong>A mano:</strong> escriba el número bajo las rayas del código y presiona Enter.</span></div>
     </div>
     <div class="modal-footer"><button class="btn-primary" onclick="cerrarModal('modal-como-escanear')"><i class="fas fa-check"></i> Entendido</button></div>
   </div>
@@ -412,7 +470,7 @@
     <div class="modal-body" style="text-align:center">
       <video id="foto-prod-video" autoplay playsinline style="width:100%;max-height:320px;border-radius:10px;background:#000"></video>
       <canvas id="foto-prod-canvas" style="display:none"></canvas>
-      <p class="scanner-hint" style="margin-top:8px"><i class="fas fa-circle-info"></i> Permite el acceso a la cámara y pulsa Capturar</p>
+      <p class="scanner-hint" style="margin-top:8px"><i class="fas fa-circle-info"></i> Permite el acceso a la cámara y presione Capturar</p>
     </div>
     <div class="modal-footer">
       <button class="btn-secondary" onclick="cerrarCamaraFotoProducto()">Cancelar</button>
@@ -420,12 +478,88 @@
     </div>
   </div>
 </div>
+<!-- Ventana: detalle de una factura (trabajador y administrador) -->
+<div class="modal-overlay" id="modal-factura-detalle">
+  <div class="modal">
+    <div class="modal-header"><h3 id="factura-detalle-titulo"><i class="fas fa-file-invoice"></i> Factura</h3><button class="modal-close" onclick="cerrarModal('modal-factura-detalle')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body"><div id="factura-detalle-body"></div></div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-factura-detalle')">Cerrar</button>
+      <button class="btn-secondary" id="btn-solicitar-anular" onclick="abrirSolicitud('anular')"><i class="fas fa-rotate-left"></i> Solicitar anulación</button>
+      <button class="btn-primary" id="btn-solicitar-mod" onclick="abrirSolicitud('modificar')"><i class="fas fa-pen-to-square"></i> Solicitar modificación</button>
+      <button class="btn-secondary" id="btn-admin-anular" onclick="anularDesdeDetalle()" style="display:none"><i class="fas fa-ban"></i> Anular factura</button></div>
+  </div>
+</div>
+
+<!-- Ventana: solicitar la modificación de una factura -->
+<div class="modal-overlay" id="modal-solicitud">
+  <div class="modal modal-sm">
+    <div class="modal-header"><h3 id="sol-titulo"><i class="fas fa-pen-to-square"></i> Solicitar modificación</h3><button class="modal-close" onclick="cerrarModal('modal-solicitud')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body">
+      <p class="pausa-ayuda" id="sol-ayuda">El administrador revisará la solicitud. Todos los campos son obligatorios.</p>
+      <div class="form-group"><label>Su nombre *</label><input type="text" id="sol-nombre" maxlength="80" placeholder="Nombre de quien solicita" autocomplete="off"></div>
+      <div class="form-group"><label>Número de la factura *</label><input type="number" id="sol-numero" min="1" step="1" placeholder="Ej: 125"></div>
+      <div class="form-group"><label id="sol-motivo-label">Error que presenta la factura *</label><textarea id="sol-motivo" rows="4" maxlength="500" placeholder="Explique qué está mal y cómo debería quedar"></textarea></div>
+    </div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-solicitud')">Cancelar</button><button class="btn-primary" id="btn-enviar-sol" onclick="enviarSolicitud()"><i class="fas fa-paper-plane"></i> Enviar solicitud</button></div>
+  </div>
+</div>
+
+<!-- Ventana: rechazar una solicitud -->
+<div class="modal-overlay" id="modal-rechazo">
+  <div class="modal modal-sm">
+    <div class="modal-header"><h3><i class="fas fa-ban"></i> Rechazar solicitud</h3><button class="modal-close" onclick="cerrarModal('modal-rechazo')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body">
+      <p class="pausa-ayuda" id="rech-resumen"></p>
+      <div class="form-group"><label>Rechazado por (su nombre) *</label><input type="text" id="rech-nombre" maxlength="80" autocomplete="off"></div>
+      <div class="form-group"><label>Observación: ¿por qué se rechaza? *</label><textarea id="rech-obs" rows="3" maxlength="500"></textarea></div>
+    </div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-rechazo')">Cancelar</button><button class="btn-primary" onclick="confirmarRechazo()"><i class="fas fa-ban"></i> Rechazar</button></div>
+  </div>
+</div>
+
+<!-- Ventana: anular una factura -->
+<div class="modal-overlay" id="modal-anular">
+  <div class="modal modal-sm">
+    <div class="modal-header"><h3><i class="fas fa-triangle-exclamation"></i> Anular factura</h3><button class="modal-close" onclick="cerrarModal('modal-anular')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body">
+      <p class="pausa-ayuda" id="anu-resumen"></p>
+      <div class="form-group"><label>Anulado por (su nombre) *</label><input type="text" id="anu-nombre" maxlength="80" autocomplete="off"></div>
+      <div class="form-group"><label>Observación: ¿por qué se anula? *</label><textarea id="anu-obs" rows="3" maxlength="500"></textarea></div>
+    </div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-anular')">Cancelar</button><button class="btn-primary" onclick="confirmarAnular()"><i class="fas fa-trash"></i> Anular factura</button></div>
+  </div>
+</div>
+
+<!-- Ventana: ver un registro mensual de ventas -->
+<div class="modal-overlay" id="modal-registro">
+  <div class="modal">
+    <div class="modal-header"><h3 id="registro-titulo"><i class="fas fa-box-archive"></i> Registro mensual</h3><button class="modal-close" onclick="cerrarModal('modal-registro')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body"><div id="registro-body"></div></div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-registro')">Cerrar</button>
+      <button class="btn-secondary" id="btn-registro-eliminar"><i class="fas fa-trash"></i> Eliminar registro</button>
+      <button class="btn-primary" id="btn-registro-excel"><i class="fas fa-download"></i> Descargar Excel</button></div>
+  </div>
+</div>
+
+<!-- Ventana: eliminar un registro mensual -->
+<div class="modal-overlay" id="modal-eliminar-registro">
+  <div class="modal modal-sm">
+    <div class="modal-header"><h3><i class="fas fa-triangle-exclamation"></i> Eliminar registro mensual</h3><button class="modal-close" onclick="cerrarModal('modal-eliminar-registro')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-body">
+      <p class="pausa-ayuda" id="reg-elim-resumen"></p>
+      <div class="form-group"><label>Eliminado por (su nombre) *</label><input type="text" id="reg-elim-nombre" maxlength="80" autocomplete="off"></div>
+      <div class="form-group"><label>Observación: ¿por qué se elimina? *</label><textarea id="reg-elim-obs" rows="3" maxlength="500"></textarea></div>
+    </div>
+    <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-eliminar-registro')">Cancelar</button><button class="btn-primary" onclick="confirmarEliminarRegistro()"><i class="fas fa-trash"></i> Eliminar registro</button></div>
+  </div>
+</div>
+
 <!-- Ventana: pausar la factura actual -->
 <div class="modal-overlay" id="modal-pausar">
   <div class="modal modal-sm">
     <div class="modal-header"><h3><i class="fas fa-pause-circle"></i> Pausar factura</h3><button class="modal-close" onclick="cerrarModal('modal-pausar')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body">
-      <p class="pausa-ayuda">La factura se guarda tal como está y la puedes retomar después. El inventario no se descuenta hasta que se cobre.</p>
+      <p class="pausa-ayuda">La factura se guarda tal como está y la puede retomar después. El inventario no se descuenta hasta que se cobre.</p>
       <div class="form-group"><label>Nombre o referencia (opcional)</label><input type="text" id="pausa-nombre" maxlength="60" placeholder="Ej: Cliente de la camisa roja" autocomplete="off"></div>
     </div>
     <div class="modal-footer"><button class="btn-secondary" onclick="cerrarModal('modal-pausar')">Cancelar</button><button class="btn-primary" id="btn-guardar-pausa" onclick="confirmarPausar()"><i class="fas fa-pause"></i> Pausar</button></div>
@@ -462,7 +596,7 @@
 <!-- MODAL STOCK BAJO -->
 <div class="modal-overlay" id="modal-stock-bajo">
   <div class="modal">
-    <div class="modal-header"><h3><i class="fas fa-triangle-exclamation"></i> Productos con Stock Bajo</h3><button class="modal-close" onclick="cerrarModal('modal-stock-bajo')"><i class="fas fa-times"></i></button></div>
+    <div class="modal-header"><h3><i class="fas fa-triangle-exclamation"></i> Productos con Stock bajo</h3><button class="modal-close" onclick="cerrarModal('modal-stock-bajo')"><i class="fas fa-times"></i></button></div>
     <div class="modal-body"><div id="stock-bajo-lista"></div></div>
     <div class="modal-footer"><button class="btn-primary" onclick="cerrarModal('modal-stock-bajo')">Entendido</button></div>
   </div>
